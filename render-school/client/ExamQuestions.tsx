@@ -2,7 +2,7 @@ import React from 'react';
 import MathText from './MathText';
 export function questionLabel(data:any,q:any,i:number){const names:any={quiz:'Trắc nghiệm',truefalse:'Đúng / Sai',short:'Trả lời ngắn',essay:'Tự luận'};const kind=q.type||'quiz';return data.source==='uploaded'?names[kind]+' · Câu '+data.questions.slice(0,i+1).filter((r:any)=>(r.type||'quiz')===kind).length:'Câu '+(i+1)}
 export function readExamAnswer(f:FormData,q:any,i:number){
- if(q.type==='truefalse')return [0,1,2,3].map(j=>f.get(`q${i}_${j}`)==='true');
+ if(q.type==='truefalse')return [0,1,2,3].map(j=>{const v=f.get(`q${i}_${j}`);return v===null?null:v==='true'});
  if(q.type==='short')return String(f.get('q'+i)||'').trim();
  return f.get('q'+i)===null?null:Number(f.get('q'+i));
 }
