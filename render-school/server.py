@@ -1,7 +1,7 @@
 from schema_startup import secure_postgres_tables
 from assignment_reminders import normalize_reminder,process_reminders
 """Independent school portal for Render. No ChatGPT or Cloudflare dependency."""
-import os,json,re,hmac,secrets,hashlib,time,io,unicodedata,zipfile,math,base64,urllib.parse
+import os,json,re,hmac,secrets,hashlib,time,io,unicodedata,zipfile,math,base64,urllib.parse,logging
 from collections import Counter
 from pathlib import Path
 from datetime import datetime,timezone
@@ -361,13 +361,24 @@ def create_app(config=None):
  def stored_file_bytes():return sum(g.db.execute(select(func.coalesce(func.sum(t.c.size),0))).scalar_one() for t in [library_files,exam_files,submission_files,exam_resources])
  def drive_client_config():
   return (os.getenv('GOOGLE_DRIVE_CLIENT_ID','').strip(),os.getenv('GOOGLE_DRIVE_CLIENT_SECRET','').strip())
+ def drive_token_fernet(secret):
+  from cryptography.fernet import Fernet
+  key=base64.urlsafe_b64encode(hashlib.sha256(secret.encode()).digest())
+  return Fernet(key)
  def drive_refresh_token():
   row=one(integrations,integrations.c.id=='google_drive_refresh_token')
   if not row:return ''
-  from cryptography.fernet import Fernet,InvalidToken
-  key=base64.urlsafe_b64encode(hashlib.sha256(app.config['SECRET_KEY'].encode()).digest())
-  try:return Fernet(key).decrypt(row['value'].encode()).decode()
-  except (InvalidToken,ValueError):fail('Không giải mã được kết nối Google Drive. Hãy kết nối lại.',503)
+  from cryptography.fernet import InvalidToken
+  configured=os.getenv('GOOGLE_DRIVE_TOKEN_KEY','').strip()
+  primary=drive_token_fernet(configured or app.config['SECRET_KEY'])
+  try:return primary.decrypt(row['value'].encode()).decode()
+  except (InvalidToken,ValueError):
+   if not configured:fail('Không giải mã được kết nối Google Drive. Hãy kiểm tra SECRET_KEY hoặc kết nối lại.',503)
+   try:refresh=drive_token_fernet(app.config['SECRET_KEY']).decrypt(row['value'].encode()).decode()
+   except (InvalidToken,ValueError):fail('Không giải mã được kết nối Google Drive. Hãy kiểm tra GOOGLE_DRIVE_TOKEN_KEY hoặc kết nối lại.',503)
+   encrypted=primary.encrypt(refresh.encode()).decode()
+   g.db.execute(update(integrations).where(integrations.c.id=='google_drive_refresh_token').values(value=encrypted,updated_at=now()))
+   return refresh
  def drive_access_token():
   refresh=drive_refresh_token();client_id,client_secret=drive_client_config()
   if not refresh or not client_id or not client_secret:fail('Chưa kết nối Google Drive. Quản trị viên cần hoàn tất kết nối Drive.',503)
@@ -388,6 +399,7 @@ def create_app(config=None):
   else:
    key=f"school-exams/{record_id}/{slot}/{uid()}-{uploaded['name']}"
    r2_put_object(key,uploaded['content'],uploaded['mime'])
+  if provider:g.external_uploads.append(key)
   return dict(id=uid(),record_id=record_id,slot=slot,storage_key=key,name=uploaded['name'],mime=uploaded['mime'],size=uploaded['size'])
  def send_external_exam_object(record_id,slot,inline=False):
   f=one(exam_object_files,and_(exam_object_files.c.record_id==record_id,exam_object_files.c.slot==slot))
@@ -398,10 +410,10 @@ def create_app(config=None):
   except DriveError as error:fail('Không đọc được tệp đề từ kho lưu trữ: '+str(error),503)
   return send_file(io.BytesIO(content),mimetype=f['mime'],download_name=f['name'],as_attachment=not inline,max_age=0)
  def delete_external_exam_object(storage_key):
-  try:
-   if storage_key.startswith('gdrive:'):drive_delete_file(drive_access_token(),storage_key[7:])
-   else:r2_delete_object(storage_key)
-  except Exception:pass
+  if storage_key.startswith('gdrive:'):drive_delete_file(drive_access_token(),storage_key[7:])
+  else:r2_delete_object(storage_key)
+ def schedule_external_delete(storage_key):
+  if storage_key:g.external_deletes.append(storage_key)
  def origin():
   if request.headers.get('Origin')!=request.host_url.rstrip('/'):fail('Nguồn yêu cầu không hợp lệ.',403)
  def body():
@@ -616,7 +628,7 @@ def create_app(config=None):
  @app.before_request
  def before():
   if not request.path.startswith('/api/') and request.path!='/healthz':return
-  g.db=engine.connect();g.member=None;g.auth=None
+  g.db=engine.connect();g.member=None;g.auth=None;g.external_uploads=[];g.external_deletes=[]
   if request.path in ['/api/school','/api/login','/api/setup','/api/teacher-registration'] and (request.content_length or 0)>160000:fail('Nội dung quá lớn.',413)
   token=request.cookies.get(cookie)
   if token:
@@ -632,8 +644,24 @@ def create_app(config=None):
  @app.after_request
  def after(res):
   if hasattr(g,'db'):
-   if res.status_code<400:g.db.commit()
-   else:g.db.rollback()
+   if res.status_code<400:
+    try:
+     g.db.commit()
+     for key in g.external_deletes:
+      try:delete_external_exam_object(key)
+      except Exception:logging.exception('External exam object cleanup failed; orphaned object key=%s',key)
+     g.external_uploads.clear()
+    except Exception:
+     g.db.rollback()
+     for key in g.external_uploads:
+      try:delete_external_exam_object(key)
+      except Exception:logging.exception('External exam upload rollback cleanup failed; orphaned object key=%s',key)
+     raise
+   else:
+    g.db.rollback()
+    for key in g.external_uploads:
+     try:delete_external_exam_object(key)
+     except Exception:logging.exception('External exam upload rollback cleanup failed; orphaned object key=%s',key)
   res.headers['X-Content-Type-Options']='nosniff';res.headers['Referrer-Policy']='same-origin';res.headers['X-Frame-Options']='DENY'
   res.headers['Content-Security-Policy']="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; frame-src 'self' blob:; base-uri 'self'; form-action 'self'"
   if request.path.startswith(('/api/exams/','/api/submissions/')) and request.args.get('preview')=='1' and res.mimetype=='application/pdf':
@@ -1312,8 +1340,7 @@ def create_app(config=None):
    for obj in object_rows:
     refs=g.db.execute(select(func.count()).select_from(exam_object_files).where(exam_object_files.c.storage_key==obj['storage_key'])).scalar_one()
     if refs<=1:
-     try:delete_external_exam_object(obj['storage_key'])
-     except Exception:pass
+     schedule_external_delete(obj['storage_key'])
    g.db.execute(delete(exam_object_files).where(exam_object_files.c.record_id==r['id']))
    g.db.execute(delete(submission_files).where(submission_files.c.submission_id.in_(select(submissions.c.id).where(submissions.c.assignment_id==r['id']))))
    g.db.execute(delete(exam_resources).where(exam_resources.c.record_id==r['id']))
@@ -1436,7 +1463,7 @@ def create_app(config=None):
      if old_object:
       refs=g.db.execute(select(func.count()).select_from(exam_object_files).where(exam_object_files.c.storage_key==old_object['storage_key'])).scalar_one()
       g.db.execute(delete(exam_object_files).where(exam_object_files.c.id==old_object['id']))
-      if refs<=1:delete_external_exam_object(old_object['storage_key'])
+      if refs<=1:schedule_external_delete(old_object['storage_key'])
      g.db.execute(insert(table).values(id=uid(),record_id=rid,**({'code':code} if code else {}),**{k:file[k] for k in ['name','mime','size','content']}))
     if provider and old_object:
      refs=g.db.execute(select(func.count()).select_from(exam_object_files).where(exam_object_files.c.storage_key==old_object['storage_key'])).scalar_one()
@@ -1485,7 +1512,7 @@ def create_app(config=None):
    new_object=save_exam_object(rid,slot,file)
    g.db.execute(delete(exam_object_files).where(and_(exam_object_files.c.record_id==rid,exam_object_files.c.slot==slot)))
    g.db.execute(insert(exam_object_files).values(**new_object))
-   if old_object:delete_external_exam_object(old_object['storage_key'])
+   if old_object:schedule_external_delete(old_object['storage_key'])
   else:
    if old_object:
     g.db.execute(delete(exam_object_files).where(exam_object_files.c.id==old_object['id']))
@@ -1547,8 +1574,7 @@ def create_app(config=None):
   except DriveError as error:fail('Không hoàn tất xác thực Google Drive: '+str(error),503)
   refresh=tokens.get('refresh_token') or drive_refresh_token()
   if not refresh:fail('Google không trả refresh token. Hãy thu hồi quyền ứng dụng trong tài khoản Google rồi kết nối lại.',503)
-  from cryptography.fernet import Fernet
-  key=base64.urlsafe_b64encode(hashlib.sha256(app.config['SECRET_KEY'].encode()).digest());encrypted=Fernet(key).encrypt(refresh.encode()).decode()
+  encrypted=drive_token_fernet(os.getenv('GOOGLE_DRIVE_TOKEN_KEY','').strip() or app.config['SECRET_KEY']).encrypt(refresh.encode()).decode()
   existing=one(integrations,integrations.c.id=='google_drive_refresh_token')
   if existing:g.db.execute(update(integrations).where(integrations.c.id=='google_drive_refresh_token').values(value=encrypted,updated_at=now()))
   else:g.db.execute(insert(integrations).values(id='google_drive_refresh_token',value=encrypted,updated_at=now()))
