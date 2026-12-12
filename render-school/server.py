@@ -6,7 +6,7 @@ from collections import Counter
 from pathlib import Path
 from datetime import datetime,timezone
 from functools import wraps
-from flask import Flask,request,jsonify,g,send_from_directory,send_file,make_response
+from flask import Flask,request,jsonify,g,send_from_directory,send_file,make_response,redirect
 from werkzeug.utils import secure_filename
 from werkzeug.security import generate_password_hash,check_password_hash
 from werkzeug.middleware.proxy_fix import ProxyFix
@@ -19,6 +19,7 @@ from exam_updates import class_grade,matches_grade,check_update,regrade_submissi
 from exam_results import with_best_result,grade_attempt,attach_attempt_times
 from school_uploads import read_attachment
 from student_credentials import seal_password,open_password,hash_fingerprint
+from r2_storage import config_state as r2_config_state, put_object as r2_put_object, presigned_get_url as r2_presigned_get_url, delete_object as r2_delete_object
 
 metadata=MetaData()
 members=Table('school_members',metadata,Column('id',String,primary_key=True),Column('username',String,unique=True,nullable=False),Column('password_hash',Text,nullable=False),Column('name',String,nullable=False),Column('email',String),Column('role',String,nullable=False),Column('disabled',Integer,nullable=False,default=0))
@@ -35,6 +36,9 @@ limits=Table('school_login_limits',metadata,Column('key',String,primary_key=True
 library_files=Table('school_library_files',metadata,Column('id',String,primary_key=True),Column('record_id',String,ForeignKey('school_records.id'),unique=True,nullable=False),Column('name',String,nullable=False),Column('mime',String,nullable=False),Column('size',Integer,nullable=False),Column('content',LargeBinary,nullable=False))
 
 exam_files=Table('school_exam_variant_files',metadata,Column('id',String,primary_key=True),Column('record_id',String,ForeignKey('school_records.id'),nullable=False),Column('code',String,nullable=False),Column('name',String,nullable=False),Column('mime',String,nullable=False),Column('size',Integer,nullable=False),Column('content',LargeBinary,nullable=False),UniqueConstraint('record_id','code'))
+
+# R2 object metadata only; PDF bytes remain in the private Cloudflare bucket.
+exam_object_files=Table('school_exam_object_files',metadata,Column('id',String,primary_key=True),Column('record_id',String,ForeignKey('school_records.id'),nullable=False),Column('slot',String,nullable=False),Column('storage_key',String,nullable=False),Column('name',String,nullable=False),Column('mime',String,nullable=False),Column('size',Integer,nullable=False),UniqueConstraint('record_id','slot'))
 
 rosters=Table('school_rosters',metadata,Column('id',String,primary_key=True),Column('course_id',String,ForeignKey('school_courses.id'),nullable=False),Column('author_id',String,ForeignKey('school_members.id'),nullable=False),Column('data',Text,nullable=False),Column('status',String,nullable=False),Column('created_at',String,nullable=False))
 class_requests=Table('school_class_requests',metadata,Column('id',String,primary_key=True),Column('author_id',String,ForeignKey('school_members.id'),nullable=False),Column('data',Text,nullable=False),Column('status',String,nullable=False),Column('created_at',String,nullable=False),Column('reviewed_at',String),Column('reviewed_by',String),Column('course_id',String,ForeignKey('school_courses.id')))
@@ -353,6 +357,18 @@ def create_app(config=None):
    credentials.append({'name':st['name'],'username':st['code'],'password':pw,'note':note})
   return credentials
  def stored_file_bytes():return sum(g.db.execute(select(func.coalesce(func.sum(t.c.size),0))).scalar_one() for t in [library_files,exam_files,submission_files,exam_resources])
+ def use_r2():
+  state=r2_config_state()
+  if state=='partial':fail('Cấu hình Cloudflare R2 chưa đầy đủ. Hãy hoàn tất các biến R2 trên Render trước khi tải đề.',503)
+  return state=='ready'
+ def save_exam_object(record_id,slot,uploaded):
+  key=f"school-exams/{record_id}/{slot}/{uid()}-{uploaded['name']}"
+  r2_put_object(key,uploaded['content'],uploaded['mime'])
+  return dict(id=uid(),record_id=record_id,slot=slot,storage_key=key,name=uploaded['name'],mime=uploaded['mime'],size=uploaded['size'])
+ def signed_exam_object(record_id,slot,inline=False):
+  f=one(exam_object_files,and_(exam_object_files.c.record_id==record_id,exam_object_files.c.slot==slot))
+  if not f:return None
+  return redirect(r2_presigned_get_url(f['storage_key'],f['name'],inline=inline,mime=f['mime']))
  def origin():
   if request.headers.get('Origin')!=request.host_url.rstrip('/'):fail('Nguồn yêu cầu không hợp lệ.',403)
  def body():
@@ -1133,7 +1149,7 @@ def create_app(config=None):
     prev=next((r for r in rows(records) if r['course_id']==cid and r['kind']=='attendance' and json.loads(r['data']).get('memberId')==d['memberId'] and json.loads(r['data']).get('date')==d['date'] and json.loads(r['data']).get('session','Sáng')==d['session']),None)
     if prev:g.db.execute(update(records).where(records.c.id==prev['id']).values(data=json.dumps(d,ensure_ascii=False)));return jsonify(ok=True)
    if kind=='message':d['read']=False
-   rid=uid();file_data=None
+   rid=uid();file_data=None;r2_file_rows=[]
    if request.path=='/api/exams':
     file=request.files.get('file')
     if file and file.filename and not(d.get('source')=='uploaded' and d.get('variants')):
@@ -1141,13 +1157,15 @@ def create_app(config=None):
      if engine.dialect.name=='postgresql':g.db.execute(sql_text('SELECT pg_advisory_xact_lock(719246831)'))
      used=stored_file_bytes()
      if used+uploaded['size']>250*1024*1024:fail('Kho tệp đã đạt 250 MB.')
-     file_data=dict(id=uid(),record_id=rid,**{k:uploaded[k] for k in ['name','mime','size','content']})
+     if use_r2():r2_file_rows.append(save_exam_object(rid,'main',uploaded))
+     else:file_data=dict(id=uid(),record_id=rid,**{k:uploaded[k] for k in ['name','mime','size','content']})
      d['file']={'name':uploaded['name'],'mime':uploaded['mime'],'size':uploaded['size'],'url':'/api/exams/'+rid+'/file','preview':uploaded['preview']}
    variant_uploads=[]
    if request.path=='/api/exams' and d.get('source')=='uploaded' and d.get('variants'):
     for v in d['variants']:
      uploaded=exam_upload(request.files.get('file_'+v['code']))
-     variant_uploads.append(dict(id=uid(),record_id=rid,code=v['code'],**{k:uploaded[k] for k in ['name','mime','size','content']}))
+     if use_r2():r2_file_rows.append(save_exam_object(rid,'variant:'+v['code'],uploaded))
+     else:variant_uploads.append(dict(id=uid(),record_id=rid,code=v['code'],**{k:uploaded[k] for k in ['name','mime','size','content']}))
      v['file']={k:uploaded[k] for k in ['name','mime','size','preview']};v['file']['url']='/api/exams/'+rid+'/files/'+v['code']
     if sum(f['size'] for f in variant_uploads)>25*1024*1024:fail('Tổng tệp mã đề tối đa 25 MB.')
     if engine.dialect.name=='postgresql':g.db.execute(sql_text('SELECT pg_advisory_xact_lock(719246831)'))
@@ -1157,6 +1175,7 @@ def create_app(config=None):
    g.db.execute(insert(records).values(id=rid,course_id=cid,kind=kind,author_id=m['id'],data=json.dumps(d,ensure_ascii=False),created_at=now()))
    for values in variant_uploads:g.db.execute(insert(exam_files).values(**values))
    if file_data:g.db.execute(insert(library_files).values(**file_data))
+   for values in r2_file_rows:g.db.execute(insert(exam_object_files).values(**values))
   elif a=='submit':
    if m['role']!='student':fail('Chỉ học sinh được nộp bài.',403)
    r=one(records,and_(records.c.id==text(p.get('assignmentId')),records.c.kind=='assignment'))
@@ -1256,6 +1275,13 @@ def create_app(config=None):
     assess(r);g.db.execute(select(courses).where(courses.c.id==r['course_id']).with_for_update()).first()
    g.db.execute(delete(library_files).where(library_files.c.record_id==r['id']))
    g.db.execute(delete(exam_files).where(exam_files.c.record_id==r['id']))
+   object_rows=[dict(x) for x in g.db.execute(select(exam_object_files).where(exam_object_files.c.record_id==r['id'])).mappings()]
+   for obj in object_rows:
+    refs=g.db.execute(select(func.count()).select_from(exam_object_files).where(exam_object_files.c.storage_key==obj['storage_key'])).scalar_one()
+    if refs<=1:
+     try:r2_delete_object(obj['storage_key'])
+     except Exception:pass
+   g.db.execute(delete(exam_object_files).where(exam_object_files.c.record_id==r['id']))
    g.db.execute(delete(submission_files).where(submission_files.c.submission_id.in_(select(submissions.c.id).where(submissions.c.assignment_id==r['id']))))
    g.db.execute(delete(exam_resources).where(exam_resources.c.record_id==r['id']))
    g.db.execute(delete(submissions).where(submissions.c.assignment_id==r['id']));g.db.execute(delete(records).where(records.c.id==r['id']))
@@ -1420,6 +1446,8 @@ def create_app(config=None):
   c=exam_read(r);d=json.loads(r['data'])
   if g.member['role']=='student' and d.get('opensAt') and time.time()<parse_date(d['opensAt']):fail('Chưa đến giờ mở đề.',403)
   if g.member['role']=='student' and assigned_exam(d,rid,g.member['id']).get('examCode')!=code:fail('Bạn không được tải mã đề khác.',403)
+  object_redirect=signed_exam_object(d.get('bankSourceId') or rid,'variant:'+code,inline=request.args.get('preview')=='1')
+  if object_redirect:return object_redirect
   f=one(exam_files,and_(exam_files.c.record_id==(d.get('bankSourceId') or rid),exam_files.c.code==code))
   if not f:fail('Không tìm thấy tệp mã đề.',404)
   inline=request.args.get('preview')=='1' and f['mime']=='application/pdf'
@@ -1496,7 +1524,10 @@ def create_app(config=None):
   if not r:fail('Không tìm thấy đề.',404)
   c=exam_read(r);d=json.loads(r['data'])
   if g.member['role']=='student' and d.get('opensAt') and time.time()<parse_date(d['opensAt']):fail('Chưa đến giờ mở đề.',403)
-  f=one(library_files,library_files.c.record_id==rid) or one(library_files,library_files.c.record_id==(d.get('bankSourceId') or rid))
+  object_record=d.get('bankSourceId') or rid
+  object_redirect=signed_exam_object(object_record,'main',inline=request.args.get('preview')=='1')
+  if object_redirect:return object_redirect
+  f=one(library_files,library_files.c.record_id==rid) or one(library_files,library_files.c.record_id==object_record)
   if not f:fail('Không tìm thấy tệp đề.',404)
   inline=request.args.get('preview')=='1' and f['mime']=='application/pdf'
   if g.member['role']=='student' and d.get('allowDownload',True) is False and not inline:fail('Giáo viên chỉ cho phép xem đề, không tải tệp.',403)
