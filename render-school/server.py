@@ -1654,18 +1654,58 @@ def create_app(config=None):
  def exam_file(rid):
   require_member();r=one(records,and_(records.c.id==rid,records.c.kind=='assignment'))
   if not r:fail('Không tìm thấy đề.',404)
-  c=exam_read(r);d=json.loads(r['data'])
-  if g.member['role']=='student' and d.get('opensAt') and time.time()<parse_date(d['opensAt']):fail('Chưa đến giờ mở đề.',403)
+  c=exam_read(r);d=json.loads(r['data']);student=g.member['role']=='student'
+  if student and d.get('opensAt') and time.time()<parse_date(d['opensAt']):fail('Chưa đến giờ mở đề.',403)
   object_record=d.get('bankSourceId') or rid
-  inline=request.args.get('preview')=='1'
-  if g.member['role']=='student' and d.get('allowDownload',True) is False and not inline:fail('Giáo viên chỉ cho phép xem đề, không tải tệp.',403)
-  object_response=send_external_exam_object(object_record,'main',inline=inline)
-  if object_response:return object_response
+  stored=one(exam_object_files,and_(exam_object_files.c.record_id==object_record,exam_object_files.c.slot=='main')) if student else None
   f=one(library_files,library_files.c.record_id==rid) or one(library_files,library_files.c.record_id==object_record)
+  if student:
+   mime=(stored or f or {}).get('mime','')
+   if not stored and not f:fail('Không tìm thấy tệp đề.',404)
+   if mime!='application/pdf':fail('Đề này chưa ở định dạng PDF để xem trực tiếp. Vui lòng liên hệ giáo viên.',415)
+   inline=True
+  else:inline=request.args.get('preview')=='1'
+  object_response=send_external_exam_object(object_record,'main',inline=inline)
+  if object_response:
+   if student:
+    object_response.headers['X-Content-Type-Options']='nosniff'
+    object_response.headers['Cache-Control']='private, no-store, max-age=0'
+   return object_response
   if not f:fail('Không tìm thấy tệp đề.',404)
-  inline=request.args.get('preview')=='1' and f['mime']=='application/pdf'
-  if g.member['role']=='student' and d.get('allowDownload',True) is False and not inline:fail('Giáo viên chỉ cho phép xem đề, không tải tệp.',403)
+  inline=inline and f['mime']=='application/pdf'
   response=send_file(io.BytesIO(f['content']),mimetype=f['mime'],download_name=f['name'],as_attachment=not inline,max_age=0)
+  if student:
+   response.headers['X-Content-Type-Options']='nosniff'
+   response.headers['Cache-Control']='private, no-store, max-age=0'
+  return response
+ @app.get('/api/exams/<rid>/files/<code>')
+ def variant_file(rid,code):
+  require_member();r=one(records,and_(records.c.id==rid,records.c.kind=='assignment'))
+  if not r:fail('Không tìm thấy đề.',404)
+  c=exam_read(r);d=json.loads(r['data']);student=g.member['role']=='student'
+  if student and d.get('opensAt') and time.time()<parse_date(d['opensAt']):fail('Chưa đến giờ mở đề.',403)
+  if student and assigned_exam(d,rid,g.member['id']).get('examCode')!=code:fail('Bạn không được xem mã đề khác.',403)
+  object_record=d.get('bankSourceId') or rid
+  stored=one(exam_object_files,and_(exam_object_files.c.record_id==object_record,exam_object_files.c.slot=='variant:'+code)) if student else None
+  f=one(exam_files,and_(exam_files.c.record_id==object_record,exam_files.c.code==code))
+  if student:
+   mime=(stored or f or {}).get('mime','')
+   if not stored and not f:fail('Không tìm thấy tệp mã đề.',404)
+   if mime!='application/pdf':fail('Mã đề này chưa ở định dạng PDF để xem trực tiếp. Vui lòng liên hệ giáo viên.',415)
+   inline=True
+  else:inline=request.args.get('preview')=='1'
+  object_response=send_external_exam_object(object_record,'variant:'+code,inline=inline)
+  if object_response:
+   if student:
+    object_response.headers['X-Content-Type-Options']='nosniff'
+    object_response.headers['Cache-Control']='private, no-store, max-age=0'
+   return object_response
+  if not f:fail('Không tìm thấy tệp mã đề.',404)
+  inline=inline and f['mime']=='application/pdf'
+  response=send_file(io.BytesIO(f['content']),mimetype=f['mime'],download_name=f['name'],as_attachment=not inline,max_age=0)
+  if student:
+   response.headers['X-Content-Type-Options']='nosniff'
+   response.headers['Cache-Control']='private, no-store, max-age=0'
   return response
  @app.get('/so-ke-hoach')
  def teacher_lesson_plan():return send_from_directory(app.static_folder,'so-ke-hoach.html',max_age=0)
