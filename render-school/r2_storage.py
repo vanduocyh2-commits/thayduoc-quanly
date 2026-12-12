@@ -47,3 +47,10 @@ def presigned_get_url(key, filename, inline=False, mime="application/pdf", expir
 
 def delete_object(key):
     _client().delete_object(Bucket=_bucket(), Key=key)
+
+def get_object_bytes(key):
+    response = _client().get_object(Bucket=_bucket(), Key=key)
+    try:
+        return response["Body"].read()
+    finally:
+        response["Body"].close()
