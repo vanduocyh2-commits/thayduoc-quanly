@@ -1,7 +1,7 @@
 from schema_startup import secure_postgres_tables
 from assignment_reminders import normalize_reminder,process_reminders
 """Independent school portal for Render. No ChatGPT or Cloudflare dependency."""
-import os,json,re,hmac,secrets,hashlib,time,io,unicodedata,zipfile,math
+import os,json,re,hmac,secrets,hashlib,time,io,unicodedata,zipfile,math,base64,urllib.parse
 from collections import Counter
 from pathlib import Path
 from datetime import datetime,timezone
@@ -20,6 +20,7 @@ from exam_results import with_best_result,grade_attempt,attach_attempt_times
 from school_uploads import read_attachment
 from student_credentials import seal_password,open_password,hash_fingerprint
 from r2_storage import config_state as r2_config_state, put_object as r2_put_object, get_object_bytes as r2_get_object_bytes, delete_object as r2_delete_object
+from google_drive_storage import exchange_code as drive_exchange_code, refresh_access_token as drive_refresh_access_token, upload_file as drive_upload_file, download_file as drive_download_file, delete_file as drive_delete_file, DriveError
 
 metadata=MetaData()
 members=Table('school_members',metadata,Column('id',String,primary_key=True),Column('username',String,unique=True,nullable=False),Column('password_hash',Text,nullable=False),Column('name',String,nullable=False),Column('email',String),Column('role',String,nullable=False),Column('disabled',Integer,nullable=False,default=0))
@@ -39,6 +40,7 @@ exam_files=Table('school_exam_variant_files',metadata,Column('id',String,primary
 
 # R2 object metadata only; PDF bytes remain in the private Cloudflare bucket.
 exam_object_files=Table('school_exam_object_files',metadata,Column('id',String,primary_key=True),Column('record_id',String,ForeignKey('school_records.id'),nullable=False),Column('slot',String,nullable=False),Column('storage_key',String,nullable=False),Column('name',String,nullable=False),Column('mime',String,nullable=False),Column('size',Integer,nullable=False),UniqueConstraint('record_id','slot'))
+integrations=Table('school_integrations',metadata,Column('id',String,primary_key=True),Column('value',Text,nullable=False),Column('updated_at',String,nullable=False))
 
 rosters=Table('school_rosters',metadata,Column('id',String,primary_key=True),Column('course_id',String,ForeignKey('school_courses.id'),nullable=False),Column('author_id',String,ForeignKey('school_members.id'),nullable=False),Column('data',Text,nullable=False),Column('status',String,nullable=False),Column('created_at',String,nullable=False))
 class_requests=Table('school_class_requests',metadata,Column('id',String,primary_key=True),Column('author_id',String,ForeignKey('school_members.id'),nullable=False),Column('data',Text,nullable=False),Column('status',String,nullable=False),Column('created_at',String,nullable=False),Column('reviewed_at',String),Column('reviewed_by',String),Column('course_id',String,ForeignKey('school_courses.id')))
@@ -357,19 +359,49 @@ def create_app(config=None):
    credentials.append({'name':st['name'],'username':st['code'],'password':pw,'note':note})
   return credentials
  def stored_file_bytes():return sum(g.db.execute(select(func.coalesce(func.sum(t.c.size),0))).scalar_one() for t in [library_files,exam_files,submission_files,exam_resources])
- def use_r2():
+ def drive_client_config():
+  return (os.getenv('GOOGLE_DRIVE_CLIENT_ID','').strip(),os.getenv('GOOGLE_DRIVE_CLIENT_SECRET','').strip())
+ def drive_refresh_token():
+  row=one(integrations,integrations.c.id=='google_drive_refresh_token')
+  if not row:return ''
+  from cryptography.fernet import Fernet,InvalidToken
+  key=base64.urlsafe_b64encode(hashlib.sha256(app.config['SECRET_KEY'].encode()).digest())
+  try:return Fernet(key).decrypt(row['value'].encode()).decode()
+  except (InvalidToken,ValueError):fail('Không giải mã được kết nối Google Drive. Hãy kết nối lại.',503)
+ def drive_access_token():
+  refresh=drive_refresh_token();client_id,client_secret=drive_client_config()
+  if not refresh or not client_id or not client_secret:fail('Chưa kết nối Google Drive. Quản trị viên cần hoàn tất kết nối Drive.',503)
+  try:return drive_refresh_access_token(refresh,client_id,client_secret)
+  except DriveError as error:fail('Google Drive không cấp quyền truy cập: '+str(error),503)
+ def use_exam_object_storage():
+  if drive_refresh_token():return 'drive'
   state=r2_config_state()
-  if state=='partial':fail('Cấu hình Cloudflare R2 chưa đầy đủ. Hãy hoàn tất các biến R2 trên Render trước khi tải đề.',503)
-  return state=='ready'
+  if state=='partial':fail('Cấu hình Cloudflare R2 chưa đầy đủ.',503)
+  return 'r2' if state=='ready' else ''
  def save_exam_object(record_id,slot,uploaded):
-  key=f"school-exams/{record_id}/{slot}/{uid()}-{uploaded['name']}"
-  r2_put_object(key,uploaded['content'],uploaded['mime'])
+  provider=use_exam_object_storage()
+  if provider=='drive':
+   try:
+    info=drive_upload_file(drive_access_token(),uploaded['name'],uploaded['mime'],uploaded['content'],os.getenv('GOOGLE_DRIVE_FOLDER_ID','').strip())
+   except DriveError as error:fail('Không tải được tệp lên Google Drive: '+str(error),503)
+   key='gdrive:'+info['id']
+  else:
+   key=f"school-exams/{record_id}/{slot}/{uid()}-{uploaded['name']}"
+   r2_put_object(key,uploaded['content'],uploaded['mime'])
   return dict(id=uid(),record_id=record_id,slot=slot,storage_key=key,name=uploaded['name'],mime=uploaded['mime'],size=uploaded['size'])
- def send_r2_exam_object(record_id,slot,inline=False):
+ def send_external_exam_object(record_id,slot,inline=False):
   f=one(exam_object_files,and_(exam_object_files.c.record_id==record_id,exam_object_files.c.slot==slot))
   if not f:return None
-  content=r2_get_object_bytes(f['storage_key'])
+  try:
+   if f['storage_key'].startswith('gdrive:'):content=drive_download_file(drive_access_token(),f['storage_key'][7:])
+   else:content=r2_get_object_bytes(f['storage_key'])
+  except DriveError as error:fail('Không đọc được tệp đề từ kho lưu trữ: '+str(error),503)
   return send_file(io.BytesIO(content),mimetype=f['mime'],download_name=f['name'],as_attachment=not inline,max_age=0)
+ def delete_external_exam_object(storage_key):
+  try:
+   if storage_key.startswith('gdrive:'):drive_delete_file(drive_access_token(),storage_key[7:])
+   else:r2_delete_object(storage_key)
+  except Exception:pass
  def origin():
   if request.headers.get('Origin')!=request.host_url.rstrip('/'):fail('Nguồn yêu cầu không hợp lệ.',403)
  def body():
@@ -1156,21 +1188,21 @@ def create_app(config=None):
     if file and file.filename and not(d.get('source')=='uploaded' and d.get('variants')):
      uploaded=exam_upload(file)
      if engine.dialect.name=='postgresql':g.db.execute(sql_text('SELECT pg_advisory_xact_lock(719246831)'))
-     r2_enabled=use_r2();used=stored_file_bytes()
-     if not r2_enabled and used+uploaded['size']>250*1024*1024:fail('Kho tệp cũ trong database đã đạt 250 MB.')
-     if r2_enabled:r2_file_rows.append(save_exam_object(rid,'main',uploaded))
+     storage_provider=use_exam_object_storage();used=stored_file_bytes()
+     if not storage_provider and used+uploaded['size']>250*1024*1024:fail('Kho tệp cũ trong database đã đạt 250 MB. Hãy kết nối Google Drive để lưu PDF bên ngoài.')
+     if storage_provider:r2_file_rows.append(save_exam_object(rid,'main',uploaded))
      else:file_data=dict(id=uid(),record_id=rid,**{k:uploaded[k] for k in ['name','mime','size','content']})
      d['file']={'name':uploaded['name'],'mime':uploaded['mime'],'size':uploaded['size'],'url':'/api/exams/'+rid+'/file','preview':uploaded['preview']}
    variant_uploads=[]
    if request.path=='/api/exams' and d.get('source')=='uploaded' and d.get('variants'):
     for v in d['variants']:
      uploaded=exam_upload(request.files.get('file_'+v['code']))
-     if use_r2():r2_file_rows.append(save_exam_object(rid,'variant:'+v['code'],uploaded))
+     if use_exam_object_storage():r2_file_rows.append(save_exam_object(rid,'variant:'+v['code'],uploaded))
      else:variant_uploads.append(dict(id=uid(),record_id=rid,code=v['code'],**{k:uploaded[k] for k in ['name','mime','size','content']}))
      v['file']={k:uploaded[k] for k in ['name','mime','size','preview']};v['file']['url']='/api/exams/'+rid+'/files/'+v['code']
     if sum(f['size'] for f in variant_uploads)+sum(x['size'] for x in r2_file_rows if x['slot'].startswith('variant:'))>25*1024*1024:fail('Tổng tệp mã đề tối đa 25 MB.')
     if engine.dialect.name=='postgresql':g.db.execute(sql_text('SELECT pg_advisory_xact_lock(719246831)'))
-    if not use_r2() and stored_file_bytes()+sum(f['size'] for f in variant_uploads)>250*1024*1024:fail('Kho tệp cũ trong database đã đạt 250 MB.')
+    if not use_exam_object_storage() and stored_file_bytes()+sum(f['size'] for f in variant_uploads)>250*1024*1024:fail('Kho tệp cũ trong database đã đạt 250 MB. Hãy kết nối Google Drive để lưu PDF bên ngoài.')
     d['file']=d['variants'][0]['file']
    if kind=='assignment':sync_exam_questions_to_bank(cid,m['id'],rid,d.get('title',''),d,bool(d.get('questionBankVersion')))
    g.db.execute(insert(records).values(id=rid,course_id=cid,kind=kind,author_id=m['id'],data=json.dumps(d,ensure_ascii=False),created_at=now()))
@@ -1280,7 +1312,7 @@ def create_app(config=None):
    for obj in object_rows:
     refs=g.db.execute(select(func.count()).select_from(exam_object_files).where(exam_object_files.c.storage_key==obj['storage_key'])).scalar_one()
     if refs<=1:
-     try:r2_delete_object(obj['storage_key'])
+     try:delete_external_exam_object(obj['storage_key'])
      except Exception:pass
    g.db.execute(delete(exam_object_files).where(exam_object_files.c.record_id==r['id']))
    g.db.execute(delete(submission_files).where(submission_files.c.submission_id.in_(select(submissions.c.id).where(submissions.c.assignment_id==r['id']))))
@@ -1449,13 +1481,52 @@ def create_app(config=None):
   if g.member['role']=='student' and assigned_exam(d,rid,g.member['id']).get('examCode')!=code:fail('Bạn không được tải mã đề khác.',403)
   inline=request.args.get('preview')=='1'
   if g.member['role']=='student' and d.get('allowDownload',True) is False and not inline:fail('Giáo viên chỉ cho phép xem đề, không tải tệp.',403)
-  object_response=send_r2_exam_object(d.get('bankSourceId') or rid,'variant:'+code,inline=inline)
+  object_response=send_external_exam_object(d.get('bankSourceId') or rid,'variant:'+code,inline=inline)
   if object_response:return object_response
   f=one(exam_files,and_(exam_files.c.record_id==(d.get('bankSourceId') or rid),exam_files.c.code==code))
   if not f:fail('Không tìm thấy tệp mã đề.',404)
   inline=request.args.get('preview')=='1' and f['mime']=='application/pdf'
   if g.member['role']=='student' and d.get('allowDownload',True) is False and not inline:fail('Giáo viên chỉ cho phép xem đề, không tải tệp.',403)
   return send_file(io.BytesIO(f['content']),mimetype=f['mime'],download_name=f['name'],as_attachment=not inline,max_age=0)
+ @app.get('/api/drive/oauth/start')
+ def drive_oauth_start():
+  require_member();admin();client_id,client_secret=drive_client_config()
+  if not client_id or not client_secret:fail('Thiếu GOOGLE_DRIVE_CLIENT_ID hoặc GOOGLE_DRIVE_CLIENT_SECRET trên Render.',503)
+  state=secrets.token_urlsafe(32);expires=int(time.time())+600
+  payload=state+'.'+str(expires);signature=hmac.new(app.config['SECRET_KEY'].encode(),payload.encode(),hashlib.sha256).hexdigest()
+  redirect_uri=request.host_url.rstrip('/')+'/api/drive/oauth/callback'
+  query=urllib.parse.urlencode({'client_id':client_id,'redirect_uri':redirect_uri,'response_type':'code','scope':'https://www.googleapis.com/auth/drive.file','access_type':'offline','prompt':'consent','include_granted_scopes':'true','state':payload+'.'+signature})
+  response=make_response('',302);response.headers['Location']='https://accounts.google.com/o/oauth2/v2/auth?'+query
+  response.set_cookie('school_drive_oauth_state',payload+'.'+signature,max_age=600,httponly=True,secure=True,samesite='Lax',path='/api/drive/oauth')
+  return response
+ @app.get('/api/drive/oauth/callback')
+ def drive_oauth_callback():
+  require_member();admin();provided=request.args.get('state','');saved=request.cookies.get('school_drive_oauth_state','')
+  try:
+   state,expires,signature=provided.rsplit('.',2);payload=state+'.'+expires
+   valid=int(expires)>=int(time.time()) and hmac.compare_digest(provided,saved) and hmac.compare_digest(signature,hmac.new(app.config['SECRET_KEY'].encode(),payload.encode(),hashlib.sha256).hexdigest())
+  except (ValueError,TypeError):valid=False
+  if not valid:fail('Phiên kết nối Google Drive hết hạn hoặc không hợp lệ. Hãy bắt đầu kết nối lại.',403)
+  if request.args.get('error'):fail('Google không cấp quyền truy cập Drive: '+text(request.args.get('error'),200),403)
+  code=request.args.get('code','');client_id,client_secret=drive_client_config()
+  if not code or not client_id or not client_secret:fail('Thiếu mã xác thực hoặc cấu hình OAuth.',400)
+  redirect_uri=request.host_url.rstrip('/')+'/api/drive/oauth/callback'
+  try:tokens=drive_exchange_code(code,client_id,client_secret,redirect_uri)
+  except DriveError as error:fail('Không hoàn tất xác thực Google Drive: '+str(error),503)
+  refresh=tokens.get('refresh_token') or drive_refresh_token()
+  if not refresh:fail('Google không trả refresh token. Hãy thu hồi quyền ứng dụng trong tài khoản Google rồi kết nối lại.',503)
+  from cryptography.fernet import Fernet
+  key=base64.urlsafe_b64encode(hashlib.sha256(app.config['SECRET_KEY'].encode()).digest());encrypted=Fernet(key).encrypt(refresh.encode()).decode()
+  existing=one(integrations,integrations.c.id=='google_drive_refresh_token')
+  if existing:g.db.execute(update(integrations).where(integrations.c.id=='google_drive_refresh_token').values(value=encrypted,updated_at=now()))
+  else:g.db.execute(insert(integrations).values(id='google_drive_refresh_token',value=encrypted,updated_at=now()))
+  response=make_response('<!doctype html><meta charset=utf-8><title>Đã kết nối Google Drive</title><h2>Đã kết nối Google Drive thành công.</h2><p>Bạn có thể đóng trang này và quay lại cổng nhà trường.</p>')
+  response.delete_cookie('school_drive_oauth_state',path='/api/drive/oauth');return response
+ @app.get('/api/drive/status')
+ def drive_status():
+  require_member();admin();client_id,client_secret=drive_client_config()
+  connected=bool(drive_refresh_token())
+  return jsonify(connected=connected,configured=bool(client_id and client_secret),callbackUrl=request.host_url.rstrip('/')+'/api/drive/oauth/callback',storage='Google Drive' if connected else ('Cloudflare R2' if r2_config_state()=='ready' else 'Database fallback'))
  @app.get('/api/exams/key-template')
  def exam_key_template():
   from openpyxl import Workbook
@@ -1530,7 +1601,7 @@ def create_app(config=None):
   object_record=d.get('bankSourceId') or rid
   inline=request.args.get('preview')=='1'
   if g.member['role']=='student' and d.get('allowDownload',True) is False and not inline:fail('Giáo viên chỉ cho phép xem đề, không tải tệp.',403)
-  object_response=send_r2_exam_object(object_record,'main',inline=inline)
+  object_response=send_external_exam_object(object_record,'main',inline=inline)
   if object_response:return object_response
   f=one(library_files,library_files.c.record_id==rid) or one(library_files,library_files.c.record_id==object_record)
   if not f:fail('Không tìm thấy tệp đề.',404)
