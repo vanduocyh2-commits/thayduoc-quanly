@@ -18,6 +18,9 @@ const managedLinux = readExecutionProfile() === "managed-linux";
 const localBindingConfig = {
   main: "./worker/index.ts",
   compatibility_flags: ["nodejs_compat"],
+  // Cloudflare Pages/Workers preview builds invoke `wrangler preview`.
+  // Keep an explicit previews block so the Cloudflare GitHub build can deploy previews.
+  previews: {},
   d1_databases: d1
     ? [
         {
