@@ -780,7 +780,7 @@ def create_app(config=None):
      frozen=one(attempt_exams,and_(attempt_exams.c.assignment_id==r['id'],attempt_exams.c.member_id==m['id'],attempt_exams.c.attempt==completed+1))
      if frozen:d=json.loads(frozen['data'])
      d.pop('variants',None);d.pop('_reminderSent',None)
-     if d.get('file'):d['file']['downloadAllowed']=d.get('allowDownload',True)
+     if d.get('file'):d['file']['downloadAllowed']=False
      show_answers=d.get('allowViewAnswers',False) and r['id'] in submitted_ids
      if not show_answers:
       for field in ['answerNotes','answerGuide','resources']:d.pop(field,None)
