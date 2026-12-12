@@ -9,7 +9,7 @@ export function PublishedAnswers({data}:any){return <details className="note"><s
 export default function ExamTaking({data,files,setFiles,notify,assignmentId,csrf}:any){
  const [attemptExam,setAttemptExam]=useState<any>(null),[started,setStarted]=useState(false),[monitorCount,setMonitorCount]=useState(0),[monitorError,setMonitorError]=useState(''),[autoSubmitting,setAutoSubmitting]=useState(false);
  const root=useRef<HTMLDivElement>(null),wasFullscreen=useRef(false),exitPending=useRef(false);data=attemptExam||data;
- useEffect(()=>{if(!started)return;let active=true;
+ useEffect(()=>{if(!started)return;let active=true;if(document.fullscreenElement)wasFullscreen.current=true;
   async function onFullscreenChange(){
    if(document.fullscreenElement){wasFullscreen.current=true;return}
    if(!wasFullscreen.current||exitPending.current||autoSubmitting)return;
@@ -38,7 +38,7 @@ export default function ExamTaking({data,files,setFiles,notify,assignmentId,csrf
   }
  }
  async function beginExam(){
-  try{if(root.current?.requestFullscreen)await root.current.requestFullscreen();else setMonitorError('Trình duyệt này không hỗ trợ toàn màn hình.')}
+  try{if(root.current?.requestFullscreen){await root.current.requestFullscreen();wasFullscreen.current=!!document.fullscreenElement}else setMonitorError('Trình duyệt này không hỗ trợ toàn màn hình.')}
   catch{setMonitorError('Không thể bật toàn màn hình. Hãy cho phép trình duyệt hoặc nhấn F11.')}
   setStarted(true);
  }
