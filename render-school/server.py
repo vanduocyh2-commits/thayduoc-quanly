@@ -6,7 +6,7 @@ from collections import Counter
 from pathlib import Path
 from datetime import datetime,timezone
 from functools import wraps
-from flask import Flask,request,jsonify,g,send_from_directory,send_file,make_response,redirect
+from flask import Flask,request,jsonify,g,send_from_directory,send_file,make_response
 from werkzeug.utils import secure_filename
 from werkzeug.security import generate_password_hash,check_password_hash
 from werkzeug.middleware.proxy_fix import ProxyFix
@@ -19,7 +19,7 @@ from exam_updates import class_grade,matches_grade,check_update,regrade_submissi
 from exam_results import with_best_result,grade_attempt,attach_attempt_times
 from school_uploads import read_attachment
 from student_credentials import seal_password,open_password,hash_fingerprint
-from r2_storage import config_state as r2_config_state, put_object as r2_put_object, presigned_get_url as r2_presigned_get_url, delete_object as r2_delete_object
+from r2_storage import config_state as r2_config_state, put_object as r2_put_object, get_object_bytes as r2_get_object_bytes, delete_object as r2_delete_object
 
 metadata=MetaData()
 members=Table('school_members',metadata,Column('id',String,primary_key=True),Column('username',String,unique=True,nullable=False),Column('password_hash',Text,nullable=False),Column('name',String,nullable=False),Column('email',String),Column('role',String,nullable=False),Column('disabled',Integer,nullable=False,default=0))
@@ -365,10 +365,11 @@ def create_app(config=None):
   key=f"school-exams/{record_id}/{slot}/{uid()}-{uploaded['name']}"
   r2_put_object(key,uploaded['content'],uploaded['mime'])
   return dict(id=uid(),record_id=record_id,slot=slot,storage_key=key,name=uploaded['name'],mime=uploaded['mime'],size=uploaded['size'])
- def signed_exam_object(record_id,slot,inline=False):
+ def send_r2_exam_object(record_id,slot,inline=False):
   f=one(exam_object_files,and_(exam_object_files.c.record_id==record_id,exam_object_files.c.slot==slot))
   if not f:return None
-  return redirect(r2_presigned_get_url(f['storage_key'],f['name'],inline=inline,mime=f['mime']))
+  content=r2_get_object_bytes(f['storage_key'])
+  return send_file(io.BytesIO(content),mimetype=f['mime'],download_name=f['name'],as_attachment=not inline,max_age=0)
  def origin():
   if request.headers.get('Origin')!=request.host_url.rstrip('/'):fail('Nguồn yêu cầu không hợp lệ.',403)
  def body():
@@ -1448,8 +1449,8 @@ def create_app(config=None):
   if g.member['role']=='student' and assigned_exam(d,rid,g.member['id']).get('examCode')!=code:fail('Bạn không được tải mã đề khác.',403)
   inline=request.args.get('preview')=='1'
   if g.member['role']=='student' and d.get('allowDownload',True) is False and not inline:fail('Giáo viên chỉ cho phép xem đề, không tải tệp.',403)
-  object_redirect=signed_exam_object(d.get('bankSourceId') or rid,'variant:'+code,inline=inline)
-  if object_redirect:return object_redirect
+  object_response=send_r2_exam_object(d.get('bankSourceId') or rid,'variant:'+code,inline=inline)
+  if object_response:return object_response
   f=one(exam_files,and_(exam_files.c.record_id==(d.get('bankSourceId') or rid),exam_files.c.code==code))
   if not f:fail('Không tìm thấy tệp mã đề.',404)
   inline=request.args.get('preview')=='1' and f['mime']=='application/pdf'
@@ -1529,8 +1530,8 @@ def create_app(config=None):
   object_record=d.get('bankSourceId') or rid
   inline=request.args.get('preview')=='1'
   if g.member['role']=='student' and d.get('allowDownload',True) is False and not inline:fail('Giáo viên chỉ cho phép xem đề, không tải tệp.',403)
-  object_redirect=signed_exam_object(object_record,'main',inline=inline)
-  if object_redirect:return object_redirect
+  object_response=send_r2_exam_object(object_record,'main',inline=inline)
+  if object_response:return object_response
   f=one(library_files,library_files.c.record_id==rid) or one(library_files,library_files.c.record_id==object_record)
   if not f:fail('Không tìm thấy tệp đề.',404)
   inline=request.args.get('preview')=='1' and f['mime']=='application/pdf'
