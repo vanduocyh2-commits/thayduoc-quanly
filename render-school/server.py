@@ -1414,14 +1414,33 @@ def create_app(config=None):
    if file and file.filename:uploads.append((code,exam_upload(file)))
   if uploads:
    if engine.dialect.name=='postgresql':g.db.execute(sql_text('SELECT pg_advisory_xact_lock(719246831)'))
+   provider=use_exam_object_storage()
    replaced=0
+   old_objects={}
    for code,_ in uploads:
     existing=one(exam_files,and_(exam_files.c.record_id==rid,exam_files.c.code==code)) if code else one(library_files,library_files.c.record_id==rid)
     replaced+=existing['size'] if existing else 0
-   if stored_file_bytes()-replaced+sum(f['size'] for _,f in uploads)>250*1024*1024:fail('Kho tệp đã đạt 250 MB.')
+    old_objects[code]=one(exam_object_files,and_(exam_object_files.c.record_id==rid,exam_object_files.c.slot==('variant:'+code if code else 'main')))
+   if not provider and stored_file_bytes()-replaced+sum(file['size'] for _,file in uploads)>250*1024*1024:fail('Kho tệp đã đạt 250 MB. Hãy kết nối Google Drive để lưu PDF bên ngoài.')
+   if sum(file['size'] for _,file in uploads)>25*1024*1024:fail('Tổng tệp thay thế tối đa 25 MB.')
    for code,file in uploads:
+    slot='variant:'+code if code else 'main'
     table=exam_files if code else library_files;where=and_(table.c.record_id==rid,table.c.code==code) if code else table.c.record_id==rid
-    g.db.execute(delete(table).where(where));g.db.execute(insert(table).values(id=uid(),record_id=rid,**({'code':code} if code else {}),**{k:file[k] for k in ['name','mime','size','content']}))
+    g.db.execute(delete(table).where(where))
+    old_object=old_objects.get(code)
+    if provider:
+     new_object=save_exam_object(rid,slot,file)
+     g.db.execute(delete(exam_object_files).where(and_(exam_object_files.c.record_id==rid,exam_object_files.c.slot==slot)))
+     g.db.execute(insert(exam_object_files).values(**new_object))
+    else:
+     if old_object:
+      refs=g.db.execute(select(func.count()).select_from(exam_object_files).where(exam_object_files.c.storage_key==old_object['storage_key'])).scalar_one()
+      g.db.execute(delete(exam_object_files).where(exam_object_files.c.id==old_object['id']))
+      if refs<=1:delete_external_exam_object(old_object['storage_key'])
+     g.db.execute(insert(table).values(id=uid(),record_id=rid,**({'code':code} if code else {}),**{k:file[k] for k in ['name','mime','size','content']}))
+    if provider and old_object:
+     refs=g.db.execute(select(func.count()).select_from(exam_object_files).where(exam_object_files.c.storage_key==old_object['storage_key'])).scalar_one()
+     if refs<=1:delete_external_exam_object(old_object['storage_key'])
     for target_id,fresh in new_targets.items():
      meta={k:file[k] for k in ['name','mime','size','preview']};meta['url']='/api/exams/'+target_id+('/files/'+code if code else '/file')
      if code:
@@ -1458,9 +1477,20 @@ def create_app(config=None):
   r=g.db.execute(select(records).where(records.c.id==rid).with_for_update()).mappings().first();d=json.loads(r['data'])
   if engine.dialect.name=='postgresql':g.db.execute(sql_text('SELECT pg_advisory_xact_lock(719246831)'))
   old=one(exam_resources,and_(exam_resources.c.record_id==rid,exam_resources.c.kind==kind))
-  if stored_file_bytes()-(old['size'] if old else 0)+file['size']>250*1024*1024:fail('Kho tệp đã đạt 250 MB.')
+  provider=use_exam_object_storage()
+  if not provider and stored_file_bytes()-(old['size'] if old else 0)+file['size']>250*1024*1024:fail('Kho tệp đã đạt 250 MB. Hãy kết nối Google Drive để lưu PDF bên ngoài.')
+  slot='resource:'+kind;old_object=one(exam_object_files,and_(exam_object_files.c.record_id==rid,exam_object_files.c.slot==slot))
   g.db.execute(delete(exam_resources).where(and_(exam_resources.c.record_id==rid,exam_resources.c.kind==kind)))
-  g.db.execute(insert(exam_resources).values(id=uid(),record_id=rid,kind=kind,**{k:file[k] for k in ['name','mime','size','content']}))
+  if provider:
+   new_object=save_exam_object(rid,slot,file)
+   g.db.execute(delete(exam_object_files).where(and_(exam_object_files.c.record_id==rid,exam_object_files.c.slot==slot)))
+   g.db.execute(insert(exam_object_files).values(**new_object))
+   if old_object:delete_external_exam_object(old_object['storage_key'])
+  else:
+   if old_object:
+    g.db.execute(delete(exam_object_files).where(exam_object_files.c.id==old_object['id']))
+    delete_external_exam_object(old_object['storage_key'])
+   g.db.execute(insert(exam_resources).values(id=uid(),record_id=rid,kind=kind,**{k:file[k] for k in ['name','mime','size','content']}))
   d['updatedAt']=now();d.setdefault('resources',{})[kind]={**{k:file[k] for k in ['name','mime','size']},'url':'/api/exams/'+rid+'/resources/'+kind}
   g.db.execute(update(records).where(records.c.id==rid).values(data=json.dumps(d,ensure_ascii=False)));propagate_source_metadata(rid,{'resources':d['resources'],'updatedAt':d['updatedAt']});return jsonify(ok=True)
  @app.get('/api/exams/<rid>/resources/<kind>')
@@ -1469,6 +1499,8 @@ def create_app(config=None):
   if not r:fail('Không tìm thấy đề.',404)
   c=exam_read(r);d=json.loads(r['data'])
   if g.member['role']=='student' and (not d.get('allowViewAnswers',False) or not one(submissions,and_(submissions.c.assignment_id==rid,submissions.c.member_id==g.member['id']))):fail('Đáp án chưa được công bố cho bạn.',403)
+  object_response=send_external_exam_object(d.get('bankSourceId') or rid,'resource:'+kind,inline=False)
+  if object_response:return object_response
   file=one(exam_resources,and_(exam_resources.c.record_id==(d.get('bankSourceId') or rid),exam_resources.c.kind==kind))
   if not file:fail('Không tìm thấy tài liệu.',404)
   return send_file(io.BytesIO(file['content']),mimetype=file['mime'],download_name=file['name'],as_attachment=True,max_age=0)
