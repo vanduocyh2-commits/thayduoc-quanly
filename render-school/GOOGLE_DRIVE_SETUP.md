@@ -18,6 +18,7 @@ change the separate center portal or move structured exam data out of PostgreSQL
 
    - `GOOGLE_DRIVE_CLIENT_ID`
    - `GOOGLE_DRIVE_CLIENT_SECRET`
+   - `GOOGLE_DRIVE_TOKEN_KEY` (recommended: a dedicated random secret of at least 32 characters; keep it stable and back it up securely. Do not rotate it without a planned token re-encryption.)
 
    Optional: `GOOGLE_DRIVE_FOLDER_ID` to place newly uploaded files inside an
    existing Drive folder. Leave it unset to use the connected account's Drive
