@@ -82,6 +82,7 @@ def auto_question_score(q,answer,mode,weighted):
   right=sum(type(a) is bool and a==b for a,b in zip(answer,q['correct']))
   return points*(right/4 if mode=='equal' else [0,.1,.25,.5,1][right])
  if kind=='short':
+  if not isinstance(answer,str) or not answer.strip():return 0
   value=text(answer,200)
   return points if normalized_short(value,q.get('ignoreCase',False))==normalized_short(q['correct'],q.get('ignoreCase',False)) else 0
  if type(answer) is not int or not 0<=answer<=3:fail('Cần chọn đáp án A–D.')
