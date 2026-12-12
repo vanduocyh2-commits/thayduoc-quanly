@@ -75,6 +75,7 @@ def validate_auto_question(q):
   text(q.get('correct'),200)
   if type(q.get('ignoreCase',False)) is not bool:fail('Cấu hình trả lời ngắn không hợp lệ.')
 def auto_question_score(q,answer,mode,weighted):
+ if answer is None:return 0
  kind=q.get('type','quiz');points=q.get('points',0) if weighted else 1
  if kind=='truefalse':
   if not isinstance(answer,list) or len(answer)!=4 or any(type(v) is not bool for v in answer):fail('Cần trả lời đủ 4 ý Đúng / Sai.')
@@ -757,7 +758,7 @@ def create_app(config=None):
   if m['role']!='admin':ms=[x for x in ms if x['id']==m['id'] or any(c['teacher_id']==x['id'] for c in cs) or (m['role']=='teacher' and any(e['member_id']==x['id'] for e in es))]
   ms=[public_member(x) for x in ms]
   if m['role']!='admin':ms=[{k:v for k,v in x.items() if k not in ['email','username'] or x['id']==m['id']} for x in ms]
-  all_subs=rows(submissions);clock_rows=rows(exam_clocks);started_exams={c['assignment_id'] for c in clock_rows} if m['role']!='student' else set();submitted_ids={sub['assignment_id'] for sub in all_subs if sub['member_id']==m['id']};rs=[];removed=[];active_enrollments={(e['course_id'],e['member_id']) for e in all_es}
+  all_subs=rows(submissions);clock_rows=rows(exam_clocks);attempt_rows=rows(attempt_exams);started_exams={c['assignment_id'] for c in clock_rows} if m['role']!='student' else set();submitted_ids={sub['assignment_id'] for sub in all_subs if sub['member_id']==m['id']};rs=[];removed=[];active_enrollments={(e['course_id'],e['member_id']) for e in all_es}
   for r in sorted(all_rs,key=lambda x:x['created_at'],reverse=True):
    if r['kind'] in ['library','courseConfig','questionBank'] or r['course_id'] not in ids:continue
    c=next(c for c in cs if c['id']==r['course_id']);d=json.loads(r['data'])
@@ -786,7 +787,9 @@ def create_app(config=None):
       for field in ['answerNotes','answerGuide','resources']:d.pop(field,None)
      for field in ['questions','essays']:d[field]=[{k:v for k,v in q.items() if k!='outcome' and (k!='correct' or show_answers)} for q in d.get(field,[])]
      if d.get('opensAt') and time.time()<parse_date(d['opensAt']):d.update(questions=[],essays=[]);d.pop('file',None)
-   if m['role']!='student' and r['kind']=='assignment':d['codePolicyLocked']=r['id'] in started_exams or any(sub['assignment_id']==r['id'] for sub in all_subs)
+   if m['role']!='student' and r['kind']=='assignment':
+    d['codePolicyLocked']=r['id'] in started_exams or any(sub['assignment_id']==r['id'] for sub in all_subs)
+    d['monitoring']=[{'memberId':a['member_id'],'studentName':next((x['name'] for x in all_ms if x['id']==a['member_id']),'Học sinh'),'attempt':a['attempt'],**json.loads(a['data']).get('monitoring',{'fullscreenExits':0,'events':[],'autoSubmitted':False})} for a in attempt_rows if a['assignment_id']==r['id'] and json.loads(a['data']).get('monitoring')]
    rs.append({**r,'data':d})
   ss=[]
   for sub in all_subs:
@@ -943,6 +946,27 @@ def create_app(config=None):
   sheet.column_dimensions['B'].width=30;sheet.column_dimensions['C'].width=35
   out=io.BytesIO();w.save(out);out.seek(0)
   return send_file(out,as_attachment=True,download_name='mau-danh-sach-hoc-sinh.xlsx')
+ @app.post('/api/exams/<rid>/monitor')
+ def exam_monitor(rid):
+  require_member()
+  if g.member['role']!='student':fail('Chỉ học sinh mới ghi nhận giám sát.',403)
+  p=body();r=one(records,and_(records.c.id==rid,records.c.kind=='assignment'))
+  if not r:fail('Không tìm thấy đề.',404)
+  read(r['course_id']);g.db.execute(select(courses).where(courses.c.id==r['course_id']).with_for_update()).first()
+  previous=one(submissions,and_(submissions.c.assignment_id==rid,submissions.c.member_id==g.member['id']))
+  attempt=(json.loads(previous['data']).get('attemptCount',1) if previous else 0)+1
+  key=and_(attempt_exams.c.assignment_id==rid,attempt_exams.c.member_id==g.member['id'],attempt_exams.c.attempt==attempt)
+  frozen=g.db.execute(select(attempt_exams).where(key).with_for_update()).mappings().first()
+  if not frozen:fail('Chưa bắt đầu lượt làm bài.',409)
+  data=json.loads(frozen['data']);monitor=data.setdefault('monitoring',{'fullscreenExits':0,'events':[],'autoSubmitted':False})
+  if p.get('event')!='fullscreen_exit':fail('Sự kiện giám sát không hợp lệ.')
+  if monitor.get('fullscreenExits',0)>=4:return jsonify(count=monitor['fullscreenExits'],autoSubmit=True,events=monitor.get('events',[]))
+  monitor['fullscreenExits']=int(monitor.get('fullscreenExits',0))+1
+  monitor.setdefault('events',[]).append({'number':monitor['fullscreenExits'],'at':now(),'type':'fullscreen_exit'})
+  auto=monitor['fullscreenExits']>3
+  if auto:monitor['autoSubmitted']=True
+  g.db.execute(update(attempt_exams).where(key).values(data=json.dumps(data,ensure_ascii=False)))
+  return jsonify(count=monitor['fullscreenExits'],autoSubmit=auto,events=monitor['events'])
  @app.post('/api/exams/<rid>/clock')
  def exam_clock(rid):
   require_member()
@@ -1120,6 +1144,11 @@ def create_app(config=None):
     if key in p:
      if type(p[key]) is not bool:fail(label+' chưa hợp lệ.')
      data[key]=p[key]
+   if 'minimumScore' in p:
+    value=p['minimumScore']
+    if type(value) not in [int,float] or not math.isfinite(value) or not 0<=value<=10:fail('Điểm tối thiểu phải từ 0 đến 10.')
+    if value>0 and (data.get('type')!='quiz' or data.get('gradingMode','auto')!='auto'):fail('Chỉ bật điểm tối thiểu với đề trắc nghiệm tự động chấm.')
+    data['minimumScore']=round(float(value),2)
    configure_code_policy(data,p.get('codePolicy',data.get('codePolicy','random')),p.get('fixedExamCode',data.get('fixedExamCode','')))
    if data['gradingMode'] not in ['auto','semi','manual'] or type(data['maxAttempts']) is not int or not 0<=data['maxAttempts']<=100:fail('Cách chấm hoặc số lượt không hợp lệ.')
    for field in ['opensAt','due']:
@@ -1161,6 +1190,11 @@ def create_app(config=None):
     if key in p:
      if type(p[key]) is not bool:fail('Cấu hình công bố chưa hợp lệ.')
      d[key]=p[key]
+   if 'minimumScore' in p:
+    value=p['minimumScore']
+    if type(value) not in [int,float] or not math.isfinite(value) or not 0<=value<=10:fail('Điểm tối thiểu phải từ 0 đến 10.')
+    if value>0 and (d.get('type')!='quiz' or d.get('gradingMode','auto')!='auto'):fail('Chỉ bật điểm tối thiểu với đề trắc nghiệm tự động chấm.')
+    d['minimumScore']=round(float(value),2)
    if 'reminder' in p:
     try:d['reminder']=normalize_reminder(p['reminder'],d.get('opensAt'),d.get('due'))
     except ValueError as error:fail(str(error))
@@ -1278,8 +1312,12 @@ def create_app(config=None):
    else:data={'text':essay_text,'score':None,'feedback':''}
    if d.get('gradingMode')=='semi' and d['type']=='quiz':data.update(quizScore=data['score'],score=None)
    if d.get('gradingMode')=='manual':data.update(score=None);data.pop('quizScore',None)
+   if d.get('minimumScore',0)>0 and not p.get('autoSubmitted') and (data.get('score') is None or data['score']<d['minimumScore']):fail('Chưa đạt điểm tối thiểu '+str(d['minimumScore'])+'/10. Hãy kiểm tra và làm lại trước khi nộp.')
    if d.get('examCode'):data['examCode']=d['examCode']
    data['attemptCount']=attempt_number
+   data['autoSubmitted']=bool(p.get('autoSubmitted'))
+   frozen_now=one(attempt_exams,and_(attempt_exams.c.assignment_id==r['id'],attempt_exams.c.member_id==m['id'],attempt_exams.c.attempt==attempt_number))
+   data['monitoring']=(json.loads(frozen_now['data']).get('monitoring',{}) if frozen_now else {})
    data['examSnapshot']=d
    submitted_at=datetime.fromtimestamp(time.time(),timezone.utc).isoformat();data['submittedAt']=submitted_at
    clock=one(exam_clocks,and_(exam_clocks.c.assignment_id==r['id'],exam_clocks.c.member_id==m['id'],exam_clocks.c.attempt==data['attemptCount']))
