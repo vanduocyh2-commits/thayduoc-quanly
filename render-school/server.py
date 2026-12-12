@@ -78,8 +78,8 @@ def auto_question_score(q,answer,mode,weighted):
  if answer is None:return 0
  kind=q.get('type','quiz');points=q.get('points',0) if weighted else 1
  if kind=='truefalse':
-  if not isinstance(answer,list) or len(answer)!=4 or any(type(v) is not bool for v in answer):fail('Cần trả lời đủ 4 ý Đúng / Sai.')
-  right=sum(a==b for a,b in zip(answer,q['correct']))
+  if not isinstance(answer,list) or len(answer)!=4 or any(v is not None and type(v) is not bool for v in answer):fail('Cần trả lời đủ 4 ý Đúng / Sai.')
+  right=sum(type(a) is bool and a==b for a,b in zip(answer,q['correct']))
   return points*(right/4 if mode=='equal' else [0,.1,.25,.5,1][right])
  if kind=='short':
   value=text(answer,200)
@@ -1300,8 +1300,11 @@ def create_app(config=None):
    frozen=one(attempt_exams,and_(attempt_exams.c.assignment_id==r['id'],attempt_exams.c.member_id==m['id'],attempt_exams.c.attempt==attempt_number))
    if d.get('randomRetake') and attempt_number>1 and not frozen:fail('Hãy mở lại đề để bắt đầu lượt thi mới.',409)
    if frozen:d=json.loads(frozen['data'])
+    monitor_state=d.get('monitoring',{})
+    auto_submitted=bool(monitor_state.get('autoSubmitted'))
+    if p.get('autoSubmitted') and not auto_submitted:fail('Lệnh tự nộp không được hệ thống giám sát xác nhận.',403)
    essay_text=text(p.get('text',''),30000,False)
-   if d['type']!='quiz' and not essay_text and not uploads:fail('Cần nhập bài tự luận hoặc đính kèm bài làm.')
+   if d['type']!='quiz' and not essay_text and not uploads and not p.get('autoSubmitted'):fail('Cần nhập bài tự luận hoặc đính kèm bài làm.')
    if d['type'] in ['quiz','mixed']:
     ans=p.get('answers');qs=d['questions']
     if not isinstance(ans,list) or len(ans)!=len(qs):fail('Cần trả lời đầy đủ các câu hỏi.')
@@ -1312,7 +1315,7 @@ def create_app(config=None):
    else:data={'text':essay_text,'score':None,'feedback':''}
    if d.get('gradingMode')=='semi' and d['type']=='quiz':data.update(quizScore=data['score'],score=None)
    if d.get('gradingMode')=='manual':data.update(score=None);data.pop('quizScore',None)
-   if d.get('minimumScore',0)>0 and not p.get('autoSubmitted') and (data.get('score') is None or data['score']<d['minimumScore']):fail('Chưa đạt điểm tối thiểu '+str(d['minimumScore'])+'/10. Hãy kiểm tra và làm lại trước khi nộp.')
+   if d.get('minimumScore',0)>0 and not auto_submitted and (data.get('score') is None or data['score']<d['minimumScore']):fail('Chưa đạt điểm tối thiểu '+str(d['minimumScore'])+'/10. Hãy kiểm tra và làm lại trước khi nộp.')
    if d.get('examCode'):data['examCode']=d['examCode']
    data['attemptCount']=attempt_number
    data['autoSubmitted']=bool(p.get('autoSubmitted'))
