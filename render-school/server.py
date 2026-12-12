@@ -1116,9 +1116,10 @@ def create_app(config=None):
    data.update(bankSourceId=root['id'],sourceAuthorId=root['author_id'],createdAt=now(),updatedAt=now(),assignedAt=now(),assignedBy=m['id'],maxAttempts=p.get('maxAttempts',1),opensAt=p.get('opensAt',''),due=p.get('due',''),gradingMode=p.get('gradingMode','auto'),subject=c['subject'])
    try:data['reminder']=normalize_reminder(p.get('reminder',data.get('reminder')),data.get('opensAt'),data.get('due'))
    except ValueError as error:fail(str(error))
-   if 'allowDownload' in p:
-    if type(p['allowDownload']) is not bool:fail('Quyền tải đề chưa hợp lệ.')
-    data['allowDownload']=p['allowDownload']
+   for key,label in [('allowDownload','Quyền tải đề'),('allowViewScore','Quyền xem điểm'),('allowViewAnswers','Quyền xem đáp án')]:
+    if key in p:
+     if type(p[key]) is not bool:fail(label+' chưa hợp lệ.')
+     data[key]=p[key]
    configure_code_policy(data,p.get('codePolicy',data.get('codePolicy','random')),p.get('fixedExamCode',data.get('fixedExamCode','')))
    if data['gradingMode'] not in ['auto','semi','manual'] or type(data['maxAttempts']) is not int or not 0<=data['maxAttempts']<=100:fail('Cách chấm hoặc số lượt không hợp lệ.')
    for field in ['opensAt','due']:
