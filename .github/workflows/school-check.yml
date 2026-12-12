@@ -32,7 +32,7 @@ jobs:
       ADMIN_SETUP_TOKEN: ci-only-admin-setup-token
       DATABASE_URL: postgresql://school_runtime:school-runtime-test-only@localhost:5432/school_ci
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Prepare isolated PostgreSQL application role
         env:
           PGPASSWORD: postgres-test-only
@@ -42,7 +42,7 @@ jobs:
           GRANT CONNECT ON DATABASE school_ci TO school_runtime;
           GRANT USAGE, CREATE ON SCHEMA public TO school_runtime;
           SQL
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: '22'
           cache: npm
@@ -53,7 +53,7 @@ jobs:
           npm ci
           npm run build
           test -s static/index.html
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
           cache: pip
