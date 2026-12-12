@@ -1155,9 +1155,9 @@ def create_app(config=None):
     if file and file.filename and not(d.get('source')=='uploaded' and d.get('variants')):
      uploaded=exam_upload(file)
      if engine.dialect.name=='postgresql':g.db.execute(sql_text('SELECT pg_advisory_xact_lock(719246831)'))
-     used=stored_file_bytes()
-     if used+uploaded['size']>250*1024*1024:fail('Kho tệp đã đạt 250 MB.')
-     if use_r2():r2_file_rows.append(save_exam_object(rid,'main',uploaded))
+     r2_enabled=use_r2();used=stored_file_bytes()
+     if not r2_enabled and used+uploaded['size']>250*1024*1024:fail('Kho tệp cũ trong database đã đạt 250 MB.')
+     if r2_enabled:r2_file_rows.append(save_exam_object(rid,'main',uploaded))
      else:file_data=dict(id=uid(),record_id=rid,**{k:uploaded[k] for k in ['name','mime','size','content']})
      d['file']={'name':uploaded['name'],'mime':uploaded['mime'],'size':uploaded['size'],'url':'/api/exams/'+rid+'/file','preview':uploaded['preview']}
    variant_uploads=[]
@@ -1167,9 +1167,9 @@ def create_app(config=None):
      if use_r2():r2_file_rows.append(save_exam_object(rid,'variant:'+v['code'],uploaded))
      else:variant_uploads.append(dict(id=uid(),record_id=rid,code=v['code'],**{k:uploaded[k] for k in ['name','mime','size','content']}))
      v['file']={k:uploaded[k] for k in ['name','mime','size','preview']};v['file']['url']='/api/exams/'+rid+'/files/'+v['code']
-    if sum(f['size'] for f in variant_uploads)>25*1024*1024:fail('Tổng tệp mã đề tối đa 25 MB.')
+    if sum(f['size'] for f in variant_uploads)+sum(x['size'] for x in r2_file_rows if x['slot'].startswith('variant:'))>25*1024*1024:fail('Tổng tệp mã đề tối đa 25 MB.')
     if engine.dialect.name=='postgresql':g.db.execute(sql_text('SELECT pg_advisory_xact_lock(719246831)'))
-    if stored_file_bytes()+sum(f['size'] for f in variant_uploads)>250*1024*1024:fail('Kho tệp đã đạt 250 MB.')
+    if not use_r2() and stored_file_bytes()+sum(f['size'] for f in variant_uploads)>250*1024*1024:fail('Kho tệp cũ trong database đã đạt 250 MB.')
     d['file']=d['variants'][0]['file']
    if kind=='assignment':sync_exam_questions_to_bank(cid,m['id'],rid,d.get('title',''),d,bool(d.get('questionBankVersion')))
    g.db.execute(insert(records).values(id=rid,course_id=cid,kind=kind,author_id=m['id'],data=json.dumps(d,ensure_ascii=False),created_at=now()))
@@ -1446,7 +1446,9 @@ def create_app(config=None):
   c=exam_read(r);d=json.loads(r['data'])
   if g.member['role']=='student' and d.get('opensAt') and time.time()<parse_date(d['opensAt']):fail('Chưa đến giờ mở đề.',403)
   if g.member['role']=='student' and assigned_exam(d,rid,g.member['id']).get('examCode')!=code:fail('Bạn không được tải mã đề khác.',403)
-  object_redirect=signed_exam_object(d.get('bankSourceId') or rid,'variant:'+code,inline=request.args.get('preview')=='1')
+  inline=request.args.get('preview')=='1'
+  if g.member['role']=='student' and d.get('allowDownload',True) is False and not inline:fail('Giáo viên chỉ cho phép xem đề, không tải tệp.',403)
+  object_redirect=signed_exam_object(d.get('bankSourceId') or rid,'variant:'+code,inline=inline)
   if object_redirect:return object_redirect
   f=one(exam_files,and_(exam_files.c.record_id==(d.get('bankSourceId') or rid),exam_files.c.code==code))
   if not f:fail('Không tìm thấy tệp mã đề.',404)
@@ -1525,7 +1527,9 @@ def create_app(config=None):
   c=exam_read(r);d=json.loads(r['data'])
   if g.member['role']=='student' and d.get('opensAt') and time.time()<parse_date(d['opensAt']):fail('Chưa đến giờ mở đề.',403)
   object_record=d.get('bankSourceId') or rid
-  object_redirect=signed_exam_object(object_record,'main',inline=request.args.get('preview')=='1')
+  inline=request.args.get('preview')=='1'
+  if g.member['role']=='student' and d.get('allowDownload',True) is False and not inline:fail('Giáo viên chỉ cho phép xem đề, không tải tệp.',403)
+  object_redirect=signed_exam_object(object_record,'main',inline=inline)
   if object_redirect:return object_redirect
   f=one(library_files,library_files.c.record_id==rid) or one(library_files,library_files.c.record_id==object_record)
   if not f:fail('Không tìm thấy tệp đề.',404)
