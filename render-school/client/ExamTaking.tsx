@@ -30,6 +30,13 @@ export default function ExamTaking({data,files,setFiles,notify,assignmentId,csrf
   document.addEventListener('fullscreenchange',onFullscreenChange);
   return()=>{active=false;document.removeEventListener('fullscreenchange',onFullscreenChange)};
  },[started,assignmentId,csrf,notify,autoSubmitting]);
+ function receiveExam(exam:any){
+  setAttemptExam(exam);setMonitorCount(exam.monitoring?.fullscreenExits||0);
+  if(exam.monitoring?.autoSubmitted&&!autoSubmitting){
+   setAutoSubmitting(true);notify('Đã ghi nhận lần thoát thứ tư. Hệ thống sẽ hoàn tất tự nộp bài.');
+   setTimeout(()=>{const form=root.current?.closest('form') as HTMLFormElement|null;if(!form)return;const hidden=form.querySelector('input[name="autoSubmitted"]') as HTMLInputElement|null;if(hidden)hidden.value='true';form.querySelectorAll('[required]').forEach(el=>el.removeAttribute('required'));form.requestSubmit()},0);
+  }
+ }
  async function beginExam(){
   try{if(root.current?.requestFullscreen)await root.current.requestFullscreen();else setMonitorError('Trình duyệt này không hỗ trợ toàn màn hình.')}
   catch{setMonitorError('Không thể bật toàn màn hình. Hãy cho phép trình duyệt hoặc nhấn F11.')}
@@ -41,7 +48,7 @@ export default function ExamTaking({data,files,setFiles,notify,assignmentId,csrf
    {monitorError&&<p role="alert" className="exam-clock-error">{monitorError}</p>}
    <input type="hidden" name="autoSubmitted" value="false"/>
    <section className="exam-paper"><div className="row"><h3>{data.title||'Đề bài'}</h3>{data.examCode&&<b>Mã đề {data.examCode}</b>}</div><MathText text={data.body}/>{(data.file?.mime==='application/pdf'||/\\.pdf$/i.test(data.file?.name||''))?<Suspense fallback={<p role="status">Đang tải các trang đề thi…</p>}><ExamPdfView file={data.file}/></Suspense>:<>{data.file&&data.file.downloadAllowed!==false&&<a href={data.file.url}>Tải đề bài ↓</a>}{data.file?.downloadAllowed===false&&typeof data.file.preview==='string'&&<MathText text={data.file.preview}/>} {data.questions?.map((q:any,i:number)=><div className="question" key={i}><b>Câu {i+1}. {q.points!==undefined&&`(${q.points} điểm)`}</b><MathText text={q.text}/>{q.answers?.map((a:string,j:number)=><div className="exam-answer-line" key={j}><b>{q.type==='truefalse'?'abcd'[j]:'ABCD'[j]}.</b><MathText text={a}/></div>)}</div>)}{data.essays?.map((q:any,i:number)=><div className="question" key={i}><b>Câu {(data.questions?.length||0)+i+1} · Tự luận ({q.points} điểm)</b><MathText text={q.text}/></div>)}</>}</section>
-   <section className="exam-response"><div className="exam-response-heading"><h3>Phiếu trả lời</h3><span>{data.examCode?`Mã ${data.examCode}`:data.grade?`Khối ${data.grade}`:''}</span></div>{assignmentId&&<ExamClock assignmentId={assignmentId} csrf={csrf} onExam={setAttemptExam}/>}<ExamQuestions data={data} answerOnly allowFiles={files.length>0}/>{data.type!=='quiz'&&<EssayAttachments files={files} setFiles={setFiles} notify={notify}/>}</section>
+   <section className="exam-response"><div className="exam-response-heading"><h3>Phiếu trả lời</h3><span>{data.examCode?`Mã ${data.examCode}`:data.grade?`Khối ${data.grade}`:''}</span></div>{assignmentId&&<ExamClock assignmentId={assignmentId} csrf={csrf} onExam={receiveExam}/>}<ExamQuestions data={data} answerOnly allowFiles={files.length>0}/>{data.type!=='quiz'&&<EssayAttachments files={files} setFiles={setFiles} notify={notify}/>}</section>
    {autoSubmitting&&<p role="status">Đang tự động nộp bài…</p>}
   </>}
  </div>
