@@ -1300,9 +1300,9 @@ def create_app(config=None):
    frozen=one(attempt_exams,and_(attempt_exams.c.assignment_id==r['id'],attempt_exams.c.member_id==m['id'],attempt_exams.c.attempt==attempt_number))
    if d.get('randomRetake') and attempt_number>1 and not frozen:fail('Hãy mở lại đề để bắt đầu lượt thi mới.',409)
    if frozen:d=json.loads(frozen['data'])
-    monitor_state=d.get('monitoring',{})
-    auto_submitted=bool(monitor_state.get('autoSubmitted'))
-    if p.get('autoSubmitted') and not auto_submitted:fail('Lệnh tự nộp không được hệ thống giám sát xác nhận.',403)
+   monitor_state=d.get('monitoring',{})
+   auto_submitted=bool(monitor_state.get('autoSubmitted'))
+   if p.get('autoSubmitted') and not auto_submitted:fail('Lệnh tự nộp không được hệ thống giám sát xác nhận.',403)
    essay_text=text(p.get('text',''),30000,False)
    if d['type']!='quiz' and not essay_text and not uploads and not p.get('autoSubmitted'):fail('Cần nhập bài tự luận hoặc đính kèm bài làm.')
    if d['type'] in ['quiz','mixed']:
@@ -1318,9 +1318,8 @@ def create_app(config=None):
    if d.get('minimumScore',0)>0 and not auto_submitted and (data.get('score') is None or data['score']<d['minimumScore']):fail('Chưa đạt điểm tối thiểu '+str(d['minimumScore'])+'/10. Hãy kiểm tra và làm lại trước khi nộp.')
    if d.get('examCode'):data['examCode']=d['examCode']
    data['attemptCount']=attempt_number
-   data['autoSubmitted']=bool(p.get('autoSubmitted'))
-   frozen_now=one(attempt_exams,and_(attempt_exams.c.assignment_id==r['id'],attempt_exams.c.member_id==m['id'],attempt_exams.c.attempt==attempt_number))
-   data['monitoring']=(json.loads(frozen_now['data']).get('monitoring',{}) if frozen_now else {})
+   data['autoSubmitted']=auto_submitted
+   data['monitoring']=monitor_state
    data['examSnapshot']=d
    submitted_at=datetime.fromtimestamp(time.time(),timezone.utc).isoformat();data['submittedAt']=submitted_at
    clock=one(exam_clocks,and_(exam_clocks.c.assignment_id==r['id'],exam_clocks.c.member_id==m['id'],exam_clocks.c.attempt==data['attemptCount']))
