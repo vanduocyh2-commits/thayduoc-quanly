@@ -60,3 +60,24 @@ compile and test suite, test OAuth connect/status, and test upload/download/
 replace/delete for each supported exam file type on a non-production test
 record. Preserve the existing Render service and database until those checks
 pass.
+
+## Cloudflare preview build (separate Worker project)
+
+The repository also contains a separate Cloudflare Worker application under
+`nha-truong/`. Its Cloudflare Workers Builds Preview configuration must use
+that subdirectory; the Render Flask school portal remains under
+`render-school/` and is deployed independently.
+
+For the Cloudflare Worker's **Previews Base** build settings, use:
+
+- Root directory: `nha-truong`
+- Build command: `npm run build` (the package declares pnpm as its package
+  manager; Cloudflare should detect the lockfile in this root directory)
+- Preview command: `npx wrangler preview --config dist/server/wrangler.json`
+
+Do not change the Production build settings as part of this Preview-only fix.
+A GitHub "Re-run checks" action can replay the original failed build; after
+changing Cloudflare's saved build settings, a new commit on the preview branch
+is needed to trigger a fresh build using those settings. Confirm the new log
+shows the `nha-truong` project dependencies/build rather than the repository
+root `requirements.txt` before considering the Cloudflare check resolved.
