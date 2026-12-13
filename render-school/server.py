@@ -1293,6 +1293,18 @@ def create_app(config=None):
    previous=g.db.execute(select(submissions).where(and_(submissions.c.assignment_id==r['id'],submissions.c.member_id==m['id'])).with_for_update()).mappings().first()
    prev=json.loads(previous['data']) if previous else None
    if previous and d.get('maxAttempts',1)!=0 and prev.get('attemptCount',1)>=d.get('maxAttempts',1):fail('Đã hết số lần làm bài.',409)
+   attempt_number=(prev.get('attemptCount',1) if prev else 0)+1
+   clock=one(exam_clocks,and_(exam_clocks.c.assignment_id==r['id'],exam_clocks.c.member_id==m['id'],exam_clocks.c.attempt==attempt_number))
+   frozen=one(attempt_exams,and_(attempt_exams.c.assignment_id==r['id'],attempt_exams.c.member_id==m['id'],attempt_exams.c.attempt==attempt_number))
+   if frozen:d=json.loads(frozen['data'])
+   current_time=time.time()
+   deadlines=[]
+   if clock and d.get('minutes'):deadlines.append(clock['started_at']+int(d['minutes'])*60)
+   if d.get('due'):deadlines.append(parse_due(d['due']))
+   effective_deadline=min(deadlines) if deadlines else None
+   timed_out=bool(clock and effective_deadline is not None and current_time>=effective_deadline)
+   if d.get('due') and current_time>parse_due(d['due']) and not timed_out:fail('Đã hết hạn nộp.')
+   if previous and d.get('maxAttempts',1)!=0 and prev.get('attemptCount',1)>=d.get('maxAttempts',1):fail('Đã hết số lần làm bài.',409)
    if d.get('due') and time.time()>parse_date(d['due']):fail('Đã hết hạn nộp.')
    uploads=request.files.getlist('files') if request.path=='/api/submissions' else []
    if len(uploads)>5:fail('Tối đa 5 file cho một lần nộp.')
@@ -1310,7 +1322,7 @@ def create_app(config=None):
    auto_submitted=bool(monitor_state.get('autoSubmitted'))
    if p.get('autoSubmitted') and not auto_submitted:fail('Lệnh tự nộp không được hệ thống giám sát xác nhận.',403)
    essay_text=text(p.get('text',''),30000,False)
-   if d['type']!='quiz' and not essay_text and not uploads and not p.get('autoSubmitted'):fail('Cần nhập bài tự luận hoặc đính kèm bài làm.')
+   if d['type']!='quiz' and not essay_text and not uploads and not (p.get('autoSubmitted') or timed_out):fail('Cần nhập bài tự luận hoặc đính kèm bài làm.')
    if d['type'] in ['quiz','mixed']:
     ans=p.get('answers');qs=d['questions']
     if not isinstance(ans,list) or len(ans)!=len(qs):fail('Cần trả lời đầy đủ các câu hỏi.')
@@ -1321,7 +1333,7 @@ def create_app(config=None):
    else:data={'text':essay_text,'score':None,'feedback':''}
    if d.get('gradingMode')=='semi' and d['type']=='quiz':data.update(quizScore=data['score'],score=None)
    if d.get('gradingMode')=='manual':data.update(score=None);data.pop('quizScore',None)
-   if d.get('minimumScore',0)>0 and not auto_submitted and (data.get('score') is None or data['score']<d['minimumScore']):fail('Chưa đạt điểm tối thiểu '+str(d['minimumScore'])+'/10. Hãy kiểm tra và làm lại trước khi nộp.')
+   if d.get('minimumScore',0)>0 and not auto_submitted and not timed_out and (data.get('score') is None or data['score']<d['minimumScore']):fail('Chưa đạt điểm tối thiểu '+str(d['minimumScore'])+'/10. Hãy kiểm tra và làm lại trước khi nộp.')
    if d.get('examCode'):data['examCode']=d['examCode']
    data['attemptCount']=attempt_number
    data['autoSubmitted']=auto_submitted
