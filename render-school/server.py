@@ -809,7 +809,7 @@ def create_app(config=None):
   ss=[]
   for sub in all_subs:
    a=next((r for r in all_rs if r['id']==sub['assignment_id']),None)
-   if a and a['course_id'] in ids and (m['role']!='teacher' or may_teach(m,next(c for c in all_cs if c['id']==a['course_id']))) and (m['role']!='student' or matches_grade(json.loads(a['data']),next(c for c in all_cs if c['id']==a['course_id']))) and (a['course_id'],sub['member_id']) in active_enrollments and (m['role']!='student' or sub['member_id']==m['id']):
+   if a and (a['course_id'] in ids or m['role']=='teacher' and a['author_id']==m['id']) and (m['role']!='teacher' or a['course_id'] in ids or a['author_id']==m['id']) and (m['role']!='student' or matches_grade(json.loads(a['data']),next(c for c in all_cs if c['id']==a['course_id']))) and (a['course_id'],sub['member_id']) in active_enrollments and (m['role']!='student' or sub['member_id']==m['id']):
     sd=with_best_result(attach_attempt_times(json.loads(sub['data']),sub['created_at'],{c['attempt']:c['started_at'] for c in clock_rows if c['assignment_id']==sub['assignment_id'] and c['member_id']==sub['member_id']}),sub['created_at'])
     if m['role']=='student':
      for row in [sd]+sd.get('history',[])+([sd['bestAttempt']] if sd.get('bestAttempt') else []):
@@ -824,8 +824,10 @@ def create_app(config=None):
   lib=[]
   for r in sorted(all_rs,key=lambda x:x['created_at'],reverse=True):
    if r['kind'] not in ['library','outline','assignment']:continue
-   if m['role']=='teacher' and r['kind'] in ['outline','assignment'] and r['course_id'] not in ids:continue
    d=json.loads(r['data'])
+   # Shared question-bank exams remain visible to teachers outside the source class; ordinary class records stay scoped.
+   if m['role']=='teacher' and r['kind']=='outline' and r['course_id'] not in ids:continue
+   if m['role']=='teacher' and r['kind']=='assignment' and r['course_id'] not in ids and not d.get('bankOnly') and not d.get('bankSourceId'):continue
    if d.get('bankArchivedAt'):continue
    if r['kind']=='assignment':
     if m['role']=='student' or d.get('bankSourceId') or d.get('bankArchivedAt'):continue
@@ -848,7 +850,7 @@ def create_app(config=None):
      linked_data=json.loads(linked['data'])
      for question_item in (linked_data.get('questions') or [])+(linked_data.get('essays') or []):
       if isinstance(question_item,dict) and question_item.get('bankId'):referenced_bank_ids.add(str(question_item['bankId']))
-   for row in sorted((r for r in all_rs if r['kind']=='questionBank' and (m['role']=='admin' or r['course_id'] in ids or r['id'] in referenced_bank_ids)),key=lambda x:x['created_at'],reverse=True):
+   for row in sorted((r for r in all_rs if r['kind']=='questionBank' and (m['role'] in ['admin','teacher'])),key=lambda x:x['created_at'],reverse=True):
     bank_data=json.loads(row['data'])
     if str(bank_data.get('grade') or '') not in ['10','11','12']:continue
     course_row=next((x for x in all_cs if x['id']==row['course_id']),None)
