@@ -1,4 +1,4 @@
-const numeric = value => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 10;
+const numeric = value => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1000;
 const number = (value, fallback=1) => Number.isInteger(value) && value > 0 ? value : fallback;
 export function submissionAttempts(data, createdAt='') {
  const rows=new Map();
