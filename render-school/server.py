@@ -840,7 +840,15 @@ def create_app(config=None):
    lib.append({**r,'data':d,'course_label':(c['name']+' · '+c['subject']) if c else 'Lớp / môn đã xóa','author_name':next((x['name'] for x in all_ms if x['id']==r['author_id']),'Giáo viên')})
   question_bank=[]
   if m['role'] in ['admin','teacher']:
-   for row in sorted((r for r in all_rs if r['kind']=='questionBank' and (m['role']=='admin' or r['course_id'] in ids)),key=lambda x:x['created_at'],reverse=True):
+   # Teachers see shared bank items only when referenced by assignments in their assigned courses.
+   referenced_bank_ids=set()
+   if m['role']=='teacher':
+    for linked in all_rs:
+     if linked['kind']!='assignment' or linked['course_id'] not in ids:continue
+     linked_data=json.loads(linked['data'])
+     for question_item in (linked_data.get('questions') or [])+(linked_data.get('essays') or []):
+      if isinstance(question_item,dict) and question_item.get('bankId'):referenced_bank_ids.add(str(question_item['bankId']))
+   for row in sorted((r for r in all_rs if r['kind']=='questionBank' and (m['role']=='admin' or r['course_id'] in ids or r['id'] in referenced_bank_ids)),key=lambda x:x['created_at'],reverse=True):
     bank_data=json.loads(row['data'])
     if str(bank_data.get('grade') or '') not in ['10','11','12']:continue
     course_row=next((x for x in all_cs if x['id']==row['course_id']),None)
