@@ -1522,7 +1522,8 @@ def create_app(config=None):
     existing=one(exam_files,and_(exam_files.c.record_id==rid,exam_files.c.code==code)) if code else one(library_files,library_files.c.record_id==rid)
     replaced+=existing['size'] if existing else 0
     old_objects[code]=one(exam_object_files,and_(exam_object_files.c.record_id==rid,exam_object_files.c.slot==('variant:'+code if code else 'main')))
-   if not provider and stored_file_bytes()-replaced+sum(file['size'] for _,file in uploads)>250*1024*1024:fail('Kho tệp đã đạt 250 MB. Hãy kết nối Google Drive để lưu PDF bên ngoài.')
+   db_upload_size=sum(file['size'] for _,file in uploads if file['size']<1024*1024)
+   if stored_file_bytes()-replaced+db_upload_size>250*1024*1024:fail('Kho tệp đã đạt 250 MB.')
    if sum(file['size'] for _,file in uploads)>25*1024*1024:fail('Tổng tệp thay thế tối đa 25 MB.')
    for code,file in uploads:
     slot='variant:'+code if code else 'main'
