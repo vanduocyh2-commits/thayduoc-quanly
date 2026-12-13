@@ -8,7 +8,7 @@ DETAIL_FIELDS = ('answers', 'text', 'attachments', 'score', 'feedback', 'essaySc
 
 
 def valid_score(value):
-    return type(value) in (int, float) and math.isfinite(value) and 0 <= value <= 10
+    return type(value) in (int, float) and math.isfinite(value) and 0 <= value <= 1000
 
 
 def attempt_number(value, fallback=1):
