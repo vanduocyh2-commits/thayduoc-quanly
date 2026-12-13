@@ -396,13 +396,14 @@ def create_app(config=None):
   if not refresh or not client_id or not client_secret:fail('Chưa kết nối Google Drive. Quản trị viên cần hoàn tất kết nối Drive.',503)
   try:return drive_refresh_access_token(refresh,client_id,client_secret)
   except DriveError as error:fail('Google Drive không cấp quyền truy cập: '+str(error),503)
- def use_exam_object_storage():
-  if drive_refresh_token():return 'drive'
-  state=r2_config_state()
-  if state=='partial':fail('Cấu hình Cloudflare R2 chưa đầy đủ.',503)
-  return 'r2' if state=='ready' else ''
+ def use_exam_object_storage(uploaded=None):
+  # New files under 1 MiB stay in PostgreSQL; larger files require Google Drive.
+  if uploaded is None or int(uploaded.get('size') or 0)<1024*1024:return ''
+  if not os.getenv('GOOGLE_DRIVE_FOLDER_ID','').strip():fail('Chưa cấu hình thư mục Google Drive đích.',503)
+  if not drive_refresh_token():fail('Tệp từ 1 MB cần Google Drive. Quản trị viên hãy kết nối Google Drive trước khi tải lên.',503)
+  return 'drive'
  def save_exam_object(record_id,slot,uploaded):
-  provider=use_exam_object_storage()
+  provider=use_exam_object_storage(uploaded)
   if provider=='drive':
    try:
     info=drive_upload_file(drive_access_token(),uploaded['name'],uploaded['mime'],uploaded['content'],os.getenv('GOOGLE_DRIVE_FOLDER_ID','').strip())
@@ -808,7 +809,7 @@ def create_app(config=None):
   ss=[]
   for sub in all_subs:
    a=next((r for r in all_rs if r['id']==sub['assignment_id']),None)
-   if a and a['course_id'] in ids and (m['role']!='teacher' or may_teach(m,next(c for c in all_cs if c['id']==a['course_id']))) and (m['role']!='student' or matches_grade(json.loads(a['data']),next(c for c in all_cs if c['id']==a['course_id']))) and (a['course_id'],sub['member_id']) in active_enrollments and (m['role']!='student' or sub['member_id']==m['id']):
+   if a and (a['course_id'] in ids or m['role']=='teacher' and a['author_id']==m['id']) and (m['role']!='teacher' or a['course_id'] in ids or a['author_id']==m['id']) and (m['role']!='student' or matches_grade(json.loads(a['data']),next(c for c in all_cs if c['id']==a['course_id']))) and (a['course_id'],sub['member_id']) in active_enrollments and (m['role']!='student' or sub['member_id']==m['id']):
     sd=with_best_result(attach_attempt_times(json.loads(sub['data']),sub['created_at'],{c['attempt']:c['started_at'] for c in clock_rows if c['assignment_id']==sub['assignment_id'] and c['member_id']==sub['member_id']}),sub['created_at'])
     if m['role']=='student':
      for row in [sd]+sd.get('history',[])+([sd['bestAttempt']] if sd.get('bestAttempt') else []):
@@ -823,8 +824,10 @@ def create_app(config=None):
   lib=[]
   for r in sorted(all_rs,key=lambda x:x['created_at'],reverse=True):
    if r['kind'] not in ['library','outline','assignment']:continue
-   if m['role']=='teacher' and r['kind'] in ['outline','assignment'] and r['course_id'] not in ids:continue
    d=json.loads(r['data'])
+   # Shared question-bank exams remain visible to teachers outside the source class; ordinary class records stay scoped.
+   if m['role']=='teacher' and r['kind']=='outline' and r['course_id'] not in ids:continue
+   if m['role']=='teacher' and r['kind']=='assignment' and r['course_id'] not in ids and not d.get('bankOnly') and not d.get('bankSourceId'):continue
    if d.get('bankArchivedAt'):continue
    if r['kind']=='assignment':
     if m['role']=='student' or d.get('bankSourceId') or d.get('bankArchivedAt'):continue
@@ -839,7 +842,15 @@ def create_app(config=None):
    lib.append({**r,'data':d,'course_label':(c['name']+' · '+c['subject']) if c else 'Lớp / môn đã xóa','author_name':next((x['name'] for x in all_ms if x['id']==r['author_id']),'Giáo viên')})
   question_bank=[]
   if m['role'] in ['admin','teacher']:
-   for row in sorted((r for r in all_rs if r['kind']=='questionBank' and (m['role']=='admin' or r['course_id'] in ids)),key=lambda x:x['created_at'],reverse=True):
+   # Teachers see shared bank items only when referenced by assignments in their assigned courses.
+   referenced_bank_ids=set()
+   if m['role']=='teacher':
+    for linked in all_rs:
+     if linked['kind']!='assignment' or linked['course_id'] not in ids:continue
+     linked_data=json.loads(linked['data'])
+     for question_item in (linked_data.get('questions') or [])+(linked_data.get('essays') or []):
+      if isinstance(question_item,dict) and question_item.get('bankId'):referenced_bank_ids.add(str(question_item['bankId']))
+   for row in sorted((r for r in all_rs if r['kind']=='questionBank' and (m['role'] in ['admin','teacher'])),key=lambda x:x['created_at'],reverse=True):
     bank_data=json.loads(row['data'])
     if str(bank_data.get('grade') or '') not in ['10','11','12']:continue
     course_row=next((x for x in all_cs if x['id']==row['course_id']),None)
@@ -1275,7 +1286,7 @@ def create_app(config=None):
     if file and file.filename and not(d.get('source')=='uploaded' and d.get('variants')):
      uploaded=exam_upload(file)
      if engine.dialect.name=='postgresql':g.db.execute(sql_text('SELECT pg_advisory_xact_lock(719246831)'))
-     storage_provider=use_exam_object_storage();used=stored_file_bytes()
+     storage_provider=use_exam_object_storage(uploaded);used=stored_file_bytes()
      if not storage_provider and used+uploaded['size']>250*1024*1024:fail('Kho tệp cũ trong database đã đạt 250 MB. Hãy kết nối Google Drive để lưu PDF bên ngoài.')
      if storage_provider:r2_file_rows.append(save_exam_object(rid,'main',uploaded))
      else:file_data=dict(id=uid(),record_id=rid,**{k:uploaded[k] for k in ['name','mime','size','content']})
@@ -1284,12 +1295,12 @@ def create_app(config=None):
    if request.path=='/api/exams' and d.get('source')=='uploaded' and d.get('variants'):
     for v in d['variants']:
      uploaded=exam_upload(request.files.get('file_'+v['code']))
-     if use_exam_object_storage():r2_file_rows.append(save_exam_object(rid,'variant:'+v['code'],uploaded))
+     if use_exam_object_storage(uploaded):r2_file_rows.append(save_exam_object(rid,'variant:'+v['code'],uploaded))
      else:variant_uploads.append(dict(id=uid(),record_id=rid,code=v['code'],**{k:uploaded[k] for k in ['name','mime','size','content']}))
      v['file']={k:uploaded[k] for k in ['name','mime','size','preview']};v['file']['url']='/api/exams/'+rid+'/files/'+v['code']
     if sum(f['size'] for f in variant_uploads)+sum(x['size'] for x in r2_file_rows if x['slot'].startswith('variant:'))>25*1024*1024:fail('Tổng tệp mã đề tối đa 25 MB.')
     if engine.dialect.name=='postgresql':g.db.execute(sql_text('SELECT pg_advisory_xact_lock(719246831)'))
-    if not use_exam_object_storage() and stored_file_bytes()+sum(f['size'] for f in variant_uploads)>250*1024*1024:fail('Kho tệp cũ trong database đã đạt 250 MB. Hãy kết nối Google Drive để lưu PDF bên ngoài.')
+    if stored_file_bytes()+sum(f['size'] for f in variant_uploads)>250*1024*1024:fail('Kho tệp cũ trong database đã đạt 250 MB.')
     d['file']=d['variants'][0]['file']
    if kind=='assignment':sync_exam_questions_to_bank(cid,m['id'],rid,d.get('title',''),d,bool(d.get('questionBankVersion')))
    g.db.execute(insert(records).values(id=rid,course_id=cid,kind=kind,author_id=m['id'],data=json.dumps(d,ensure_ascii=False),created_at=now()))
@@ -1374,7 +1385,14 @@ def create_app(config=None):
   elif a=='grade':
    sub=one(submissions,submissions.c.id==text(p.get('id')))
    if not sub:fail('Không tìm thấy bài nộp.',404)
-   r=one(records,records.c.id==sub['assignment_id']);assess(r);score=p.get('score')
+   r=one(records,records.c.id==sub['assignment_id'])
+   if not r:fail('Không tìm thấy đề của bài nộp.',404)
+   if g.member['role']=='teacher' and not may_teach(g.member,get_course(r['course_id'])):
+    source_id=json.loads(r['data']).get('bankSourceId')
+    source=one(records,and_(records.c.id==source_id,records.c.kind=='assignment')) if source_id else None
+    if not source or source['author_id']!=g.member['id']:fail('Bạn không được phân công lớp này hoặc không phải tác giả đề gốc.',403)
+   elif g.member['role'] not in ['teacher','admin']:fail('Chỉ giáo viên được chấm bài.',403)
+   score=p.get('score')
    exam_scale=float(json.loads(r['data']).get('gradingScale',10))
    if type(score) not in [int,float] or not math.isfinite(score) or not 0<=score<=exam_scale:fail('Điểm từ 0 đến '+str(exam_scale)+'.')
    g.db.execute(select(courses).where(courses.c.id==r['course_id']).with_for_update()).first()
@@ -1515,20 +1533,21 @@ def create_app(config=None):
    if file and file.filename:uploads.append((code,exam_upload(file)))
   if uploads:
    if engine.dialect.name=='postgresql':g.db.execute(sql_text('SELECT pg_advisory_xact_lock(719246831)'))
-   provider=use_exam_object_storage()
    replaced=0
    old_objects={}
    for code,_ in uploads:
     existing=one(exam_files,and_(exam_files.c.record_id==rid,exam_files.c.code==code)) if code else one(library_files,library_files.c.record_id==rid)
     replaced+=existing['size'] if existing else 0
     old_objects[code]=one(exam_object_files,and_(exam_object_files.c.record_id==rid,exam_object_files.c.slot==('variant:'+code if code else 'main')))
-   if not provider and stored_file_bytes()-replaced+sum(file['size'] for _,file in uploads)>250*1024*1024:fail('Kho tệp đã đạt 250 MB. Hãy kết nối Google Drive để lưu PDF bên ngoài.')
+   db_upload_size=sum(file['size'] for _,file in uploads if file['size']<1024*1024)
+   if stored_file_bytes()-replaced+db_upload_size>250*1024*1024:fail('Kho tệp đã đạt 250 MB.')
    if sum(file['size'] for _,file in uploads)>25*1024*1024:fail('Tổng tệp thay thế tối đa 25 MB.')
    for code,file in uploads:
     slot='variant:'+code if code else 'main'
     table=exam_files if code else library_files;where=and_(table.c.record_id==rid,table.c.code==code) if code else table.c.record_id==rid
     g.db.execute(delete(table).where(where))
     old_object=old_objects.get(code)
+    provider=use_exam_object_storage(file)
     if provider:
      new_object=save_exam_object(rid,slot,file)
      g.db.execute(delete(exam_object_files).where(and_(exam_object_files.c.record_id==rid,exam_object_files.c.slot==slot)))
@@ -1578,8 +1597,8 @@ def create_app(config=None):
   r=g.db.execute(select(records).where(records.c.id==rid).with_for_update()).mappings().first();d=json.loads(r['data'])
   if engine.dialect.name=='postgresql':g.db.execute(sql_text('SELECT pg_advisory_xact_lock(719246831)'))
   old=one(exam_resources,and_(exam_resources.c.record_id==rid,exam_resources.c.kind==kind))
-  provider=use_exam_object_storage()
-  if not provider and stored_file_bytes()-(old['size'] if old else 0)+file['size']>250*1024*1024:fail('Kho tệp đã đạt 250 MB. Hãy kết nối Google Drive để lưu PDF bên ngoài.')
+  provider=use_exam_object_storage(file)
+  if not provider and stored_file_bytes()-(old['size'] if old else 0)+file['size']>250*1024*1024:fail('Kho tệp đã đạt 250 MB.')
   slot='resource:'+kind;old_object=one(exam_object_files,and_(exam_object_files.c.record_id==rid,exam_object_files.c.slot==slot))
   g.db.execute(delete(exam_resources).where(and_(exam_resources.c.record_id==rid,exam_resources.c.kind==kind)))
   if provider:
