@@ -272,7 +272,7 @@ def parse_date(value):
 def parse_due(value):
  due_value=str(value or '').strip()
  timestamp=parse_date(due_value)
- if re.fullmatch(r'\\d{4}-\\d{2}-\\d{2}',due_value) or re.fullmatch(r'\\d{4}-\\d{2}-\\d{2}T00:00:00(?:\\.0+)?(?:Z|\\+00:00)?',due_value):
+ if re.fullmatch(r'\d{4}-\d{2}-\d{2}',due_value) or re.fullmatch(r'\d{4}-\d{2}-\d{2}T00:00:00(?:\.0+)?(?:Z|\+00:00)?',due_value):
   timestamp+=86400-1
  return timestamp
 
