@@ -269,6 +269,13 @@ def now():return datetime.now(timezone.utc).isoformat()
 def parse_date(value):
  try:return datetime.fromisoformat(value.replace('Z','+00:00')).timestamp()
  except (ValueError,AttributeError,TypeError):fail('Ngày giờ chưa hợp lệ.')
+def parse_due(value):
+ due_value=str(value or '').strip()
+ timestamp=parse_date(due_value)
+ if re.fullmatch(r'\\d{4}-\\d{2}-\\d{2}',due_value) or re.fullmatch(r'\\d{4}-\\d{2}-\\d{2}T00:00:00(?:\\.0+)?(?:Z|\\+00:00)?',due_value):
+  timestamp+=86400-1
+ return timestamp
+
 def may_teach(m,c):return not m['disabled'] and (m['role']=='admin' or (m['role']=='teacher' and c['teacher_id']==m['id']))
 def public_member(m):return {k:v for k,v in m.items() if k!='password_hash'}
 
@@ -1002,7 +1009,7 @@ def create_app(config=None):
    d=retake_exam(d,bank,seen) if attempt>1 else d
    g.db.execute(insert(attempt_exams).values(assignment_id=rid,member_id=g.member['id'],attempt=attempt,data=json.dumps(d,ensure_ascii=False)))
   if not clock:
-   if d.get('due') and current>parse_date(d['due']):fail('Đã hết hạn nộp.',409)
+   if d.get('due') and current>parse_due(d['due']):fail('Đã hết hạn nộp.',409)
    started=current
    g.db.execute(insert(exam_clocks).values(assignment_id=rid,member_id=g.member['id'],attempt=attempt,started_at=started))
   else:started=clock['started_at']
