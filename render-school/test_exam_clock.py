@@ -65,3 +65,26 @@ def test_old_submission_uses_existing_clock_without_writing_or_guessing(client,a
   data=json.dumps({'attemptCount':1,'score':5,'answers':[1]});db.execute(insert(submissions).values(id='old-clock-fixture',assignment_id=r['id'],member_id=ids['student1'],data=data,created_at=datetime.fromtimestamp(stamp+45,timezone.utc).isoformat()))
  view=state(t1)['submissions'][0]['data'];assert view['bestAttempt']['durationSeconds']==45
  with app.extensions['school_engine'].connect() as db:assert db.execute(select(submissions.c.data).where(submissions.c.id=='old-clock-fixture')).scalar_one()==data
+
+
+def test_every_fullscreen_exit_submits_partial_answers_and_scores_them(client,app):
+ t1,t2,s1,s2,ids,cs=prepare(client,app)
+ r=exam(t1,cs['10A'],composed=True,gradingScale=20,questions=[
+  {'text':'Câu 1','type':'quiz','points':10,'answers':['A','B','C','D'],'correct':1},
+  {'text':'Câu 2','type':'quiz','points':10,'answers':['A','B','C','D'],'correct':2},
+ ])
+ first=clock(s1,r).json
+ monitor=post(s1,'/api/exams/'+r['id']+'/monitor',{'event':'fullscreen_exit'},token(s1))
+ assert monitor.status_code==200 and monitor.json['autoSubmit'] is True and monitor.json['count']==1
+ assert action(s1,{'action':'submit','assignmentId':r['id'],'answers':[1,None],'autoSubmitted':True}).status_code==200
+ saved=state(t1)['submissions'][0]['data']
+ assert saved['attemptCount']==1 and saved['score']==10
+ assert saved['answers']==[1,None] and saved['autoSubmitted'] is True
+ second=clock(s1,r).json
+ assert second['attempt']==2
+ monitor=post(s1,'/api/exams/'+r['id']+'/monitor',{'event':'fullscreen_exit'},token(s1))
+ assert monitor.status_code==200 and monitor.json['autoSubmit'] is True and monitor.json['count']==1
+ assert action(s1,{'action':'submit','assignmentId':r['id'],'answers':[None,2],'autoSubmitted':True}).status_code==200
+ saved=state(t1)['submissions'][0]['data']
+ assert saved['attemptCount']==2 and saved['score']==10
+ assert len(saved['history'])==1 and len(saved['attemptScores'])==2
