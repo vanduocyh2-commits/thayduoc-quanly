@@ -1162,7 +1162,7 @@ def create_app(config=None):
      data[key]=p[key]
    if 'minimumScore' in p:
     value=p['minimumScore']
-    if type(value) not in [int,float] or not math.isfinite(value) or not 0<=value<=10:fail('Điểm tối thiểu phải từ 0 đến 10.')
+    if type(value) not in [int,float] or not math.isfinite(value) or not 0<=value<=float(data.get('gradingScale',10)):fail('Điểm tối thiểu phải nằm trong thang điểm của đề.')
     if value>0 and (data.get('type')!='quiz' or data.get('gradingMode','auto')!='auto'):fail('Chỉ bật điểm tối thiểu với đề trắc nghiệm tự động chấm.')
     data['minimumScore']=round(float(value),2)
    configure_code_policy(data,p.get('codePolicy',data.get('codePolicy','random')),p.get('fixedExamCode',data.get('fixedExamCode','')))
@@ -1208,7 +1208,7 @@ def create_app(config=None):
      d[key]=p[key]
    if 'minimumScore' in p:
     value=p['minimumScore']
-    if type(value) not in [int,float] or not math.isfinite(value) or not 0<=value<=10:fail('Điểm tối thiểu phải từ 0 đến 10.')
+    if type(value) not in [int,float] or not math.isfinite(value) or not 0<=value<=float(d.get('gradingScale',10)):fail('Điểm tối thiểu phải nằm trong thang điểm của đề.')
     if value>0 and (d.get('type')!='quiz' or d.get('gradingMode','auto')!='auto'):fail('Chỉ bật điểm tối thiểu với đề trắc nghiệm tự động chấm.')
     d['minimumScore']=round(float(value),2)
    if 'reminder' in p:
@@ -1338,7 +1338,7 @@ def create_app(config=None):
    else:data={'text':essay_text,'score':None,'feedback':''}
    if d.get('gradingMode')=='semi' and d['type']=='quiz':data.update(quizScore=data['score'],score=None)
    if d.get('gradingMode')=='manual':data.update(score=None);data.pop('quizScore',None)
-   if d.get('minimumScore',0)>0 and not auto_submitted and not timed_out and (data.get('score') is None or data['score']<d['minimumScore']):fail('Chưa đạt điểm tối thiểu '+str(d['minimumScore'])+'/10. Hãy kiểm tra và làm lại trước khi nộp.')
+   if d.get('minimumScore',0)>0 and not auto_submitted and not timed_out and (data.get('score') is None or data['score']<d['minimumScore']):fail('Chưa đạt điểm tối thiểu '+str(d['minimumScore'])+'/'+str(d.get('gradingScale',10))+'. Hãy kiểm tra và làm lại trước khi nộp.')
    if d.get('examCode'):data['examCode']=d['examCode']
    data['attemptCount']=attempt_number
    data['autoSubmitted']=auto_submitted
@@ -1367,7 +1367,8 @@ def create_app(config=None):
    sub=one(submissions,submissions.c.id==text(p.get('id')))
    if not sub:fail('Không tìm thấy bài nộp.',404)
    r=one(records,records.c.id==sub['assignment_id']);assess(r);score=p.get('score')
-   if type(score) not in [int,float] or not math.isfinite(score) or not 0<=score<=10:fail('Điểm từ 0 đến 10.')
+   exam_scale=float(json.loads(r['data']).get('gradingScale',10))
+   if type(score) not in [int,float] or not math.isfinite(score) or not 0<=score<=exam_scale:fail('Điểm từ 0 đến '+str(exam_scale)+'.')
    g.db.execute(select(courses).where(courses.c.id==r['course_id']).with_for_update()).first()
    if not one(enrollments,and_(enrollments.c.course_id==r['course_id'],enrollments.c.member_id==sub['member_id'])):fail('Học sinh đã được xóa khỏi lớp. Khôi phục trước khi chấm.',409)
    sub=g.db.execute(select(submissions).where(submissions.c.id==sub['id']).with_for_update()).mappings().first();d=json.loads(sub['data'])
