@@ -50,7 +50,7 @@ function applyRowsAndSync(nextRows:any[]){
   return true;
  }catch(e:any){notify(e.message);return false;}
 }
-function changeGradingScale(value:any){const next=Number(value);if(!Number.isFinite(next)||next<=0||next>1000){notify('Thang điểm phải lớn hơn 0 và không vượt quá 1000.');return}const factor=next/gradingScale;if(Math.abs(factor-1)<.000001)return;setRows(old=>old.map(r=>({...r,points:Number((Number(r.points)*factor).toFixed(5))})));setQs(old=>old.map(q=>({...q,points:Number((Number(q.points)*factor).toFixed(5))})));setVariants([]);setGradingScale(next);notify('Đã quy đổi điểm từng câu theo thang '+next+' điểm; số câu, nội dung và đáp án được giữ nguyên.');}
+function changeGradingScale(value:any){const next=Number(value);if(!Number.isFinite(next)||next<=0||next>1000){notify('Thang điểm phải lớn hơn 0 và không vượt quá 1000.');return}const factor=next/gradingScale;if(Math.abs(factor-1)<.000001)return;setRows(old=>old.map(r=>({...r,points:Number((Number(r.points)*factor).toFixed(5))})));setQs(old=>old.map(q=>({...q,points:Number((Number(q.points)*factor).toFixed(5))})));questionArchive.current=questionArchive.current.map(q=>({...q,points:Number((Number(q.points)*factor).toFixed(5))}));setVariants([]);setGradingScale(next);notify('Đã quy đổi điểm từng câu theo thang '+next+' điểm; số câu, nội dung và đáp án được giữ nguyên.');}
 function rowChange(id:string,key:string,value:any){
  let next=rows.map(r=>r.id===id?{...r,[key]:value}:r);
  if(key==='count'){
