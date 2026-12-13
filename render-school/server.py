@@ -1339,6 +1339,7 @@ def create_app(config=None):
    if d.get('examCode'):data['examCode']=d['examCode']
    data['attemptCount']=attempt_number
    data['autoSubmitted']=auto_submitted
+   data['timeExpired']=timed_out
    data['monitoring']=monitor_state
    data['examSnapshot']=d
    submitted_at=datetime.fromtimestamp(time.time(),timezone.utc).isoformat();data['submittedAt']=submitted_at
