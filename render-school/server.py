@@ -177,15 +177,18 @@ def validate_exam_data(d):
   text(q.get('text'),2000)
   q['type']='essay'
  if d['type']=='mixed' and not essays:fail('Đề kết hợp cần câu tự luận.')
+ scale=d.get('gradingScale',10)
+ if type(scale) not in [int,float] or not math.isfinite(scale) or not 0<scale<=1000:fail('Thang điểm phải lớn hơn 0 và không vượt quá 1000.')
+ d['gradingScale']=scale
  if d.get('composed'):
   all_q=d['questions']+essays
   if not 1<=len(all_q)<=100:fail('Đề cần từ 1 đến 100 câu hỏi.')
   for q in all_q:
-   if type(q.get('points')) not in [int,float] or not math.isfinite(q['points']) or not 0<q['points']<=10:fail('Điểm câu hỏi phải lớn hơn 0 và không quá 10.')
+   if type(q.get('points')) not in [int,float] or not math.isfinite(q['points']) or not 0<q['points']<=scale:fail('Điểm mỗi câu phải lớn hơn 0 và không vượt quá thang điểm đã chọn.')
    q['topic']=text(q.get('topic'),200);q['level']=text(q.get('level'),100)
    q['outcome']=text(q.get('outcome',''),2000,False)
    if q['level'] not in ['Nhận biết','Thông hiểu','Vận dụng','Vận dụng cao']:fail('Mức độ không hợp lệ.')
-  if abs(sum(q['points'] for q in all_q)-10)>0.001:fail('Tổng điểm đề phải bằng 10.')
+  if abs(sum(q['points'] for q in all_q)-scale)>0.001:fail('Tổng điểm đề phải bằng thang điểm đã chọn ('+str(scale)+').')
  if d.get('opensAt'):parse_date(d['opensAt'])
  if d.get('opensAt') and d.get('due') and parse_date(d['opensAt'])>=parse_date(d['due']):fail('Giờ kết thúc phải sau giờ bắt đầu.')
  if type(d.get('maxAttempts',1)) is not int or not 0<=d.get('maxAttempts',1)<=100:fail('Số lần làm bài từ 1–100 hoặc 0 để không giới hạn.')
