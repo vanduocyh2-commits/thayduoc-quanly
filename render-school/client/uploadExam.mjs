@@ -1,8 +1,8 @@
 const labels={quiz:'Trắc nghiệm',truefalse:'Đúng / Sai',short:'Trả lời ngắn',essay:'Tự luận'};
 export const defaultUploadStructure=()=>[{type:'quiz',count:12,points:.25},{type:'truefalse',count:4,points:1},{type:'short',count:6,points:.5},{type:'essay',count:0,points:1}];
-export function uploadedQuestions(structure,keys,topic='Nội dung đề đính kèm'){
+export function uploadedQuestions(structure,keys,topic='Nội dung đề đính kèm',gradingScale=10){
  if(structure.some(r=>!Number.isInteger(r.count)||r.count<0||r.count>100||!Number.isFinite(r.points)||r.points<=0)||structure.reduce((n,r)=>n+r.count,0)>100)throw Error('Số câu phải nguyên, tối đa 100 câu; điểm/câu phải lớn hơn 0.');
- if(Math.abs(structure.reduce((n,r)=>n+r.count*r.points,0)-10)>.001)throw Error('Cấu trúc đề phải đủ 10 điểm để tự chấm.');
+ if(Math.abs(structure.reduce((n,r)=>n+r.count*r.points,0)-gradingScale)>.001)throw Error('Cấu trúc đề phải đủ '+gradingScale+' điểm để tự chấm.');
  const qs=[];for(const row of structure){let entries=[];
  if(row.type==='quiz')entries=String(keys.quiz||'').toUpperCase().split(/[\s,;]+/).filter(Boolean);
  if(row.type==='truefalse')entries=String(keys.truefalse||'').trim().split(/\n/).filter(s=>s.trim()).map(s=>s.trim().toUpperCase().split(/[\s,;]+/).filter(Boolean).map(v=>['Đ','D','ĐÚNG','TRUE','1'].includes(v)?true:['S','SAI','FALSE','0'].includes(v)?false:null));
