@@ -1304,8 +1304,6 @@ def create_app(config=None):
    effective_deadline=min(deadlines) if deadlines else None
    timed_out=bool(clock and effective_deadline is not None and current_time>=effective_deadline)
    if d.get('due') and current_time>parse_due(d['due']) and not timed_out:fail('Đã hết hạn nộp.')
-   if previous and d.get('maxAttempts',1)!=0 and prev.get('attemptCount',1)>=d.get('maxAttempts',1):fail('Đã hết số lần làm bài.',409)
-   if d.get('due') and time.time()>parse_date(d['due']):fail('Đã hết hạn nộp.')
    uploads=request.files.getlist('files') if request.path=='/api/submissions' else []
    if len(uploads)>5:fail('Tối đa 5 file cho một lần nộp.')
    if uploads and d['type']=='quiz':fail('Đề trắc nghiệm không nhận file tự luận.')
@@ -1314,10 +1312,7 @@ def create_app(config=None):
    if uploads:
     if engine.dialect.name=='postgresql':g.db.execute(sql_text('SELECT pg_advisory_xact_lock(719246831)'))
     if stored_file_bytes()+sum(file['size'] for file in uploads)>250*1024*1024:fail('Kho tệp đã đạt 250 MB.')
-   attempt_number=(prev.get('attemptCount',1) if prev else 0)+1
-   frozen=one(attempt_exams,and_(attempt_exams.c.assignment_id==r['id'],attempt_exams.c.member_id==m['id'],attempt_exams.c.attempt==attempt_number))
    if d.get('randomRetake') and attempt_number>1 and not frozen:fail('Hãy mở lại đề để bắt đầu lượt thi mới.',409)
-   if frozen:d=json.loads(frozen['data'])
    monitor_state=d.get('monitoring',{})
    auto_submitted=bool(monitor_state.get('autoSubmitted'))
    if p.get('autoSubmitted') and not auto_submitted:fail('Lệnh tự nộp không được hệ thống giám sát xác nhận.',403)
