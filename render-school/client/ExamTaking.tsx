@@ -19,12 +19,12 @@ export default function ExamTaking({data,files,setFiles,notify,assignmentId,csrf
     const result=await r.json();if(!r.ok)throw Error(result.error||'Không lưu được lịch sử thoát toàn màn hình.');
     if(!active)return;setMonitorCount(result.count||0);
     if(result.autoSubmit){
-     setAutoSubmitting(true);notify('Bạn đã thoát toàn màn hình quá 3 lần. Hệ thống đang tự nộp bài.');
+     setAutoSubmitting(true);setExitWarning(false);notify('Bạn đã thoát toàn màn hình. Hệ thống đang tự động nộp lượt '+result.count+' và chấm các câu đã trả lời.');
      const form=root.current?.closest('form') as HTMLFormElement|null;
      if(form){let hidden=form.querySelector('input[name="autoSubmitted"]') as HTMLInputElement|null;if(!hidden){hidden=document.createElement('input');hidden.type='hidden';hidden.name='autoSubmitted';form.appendChild(hidden)}hidden.value='true';
       form.querySelectorAll('[required]').forEach(el=>el.removeAttribute('required'));setTimeout(()=>form.requestSubmit(),0);
      }else notify('Không tìm thấy biểu mẫu để tự nộp. Vui lòng liên hệ giáo viên.');
-    }else {setExitWarning(true);notify('Cảnh báo: bạn đã thoát toàn màn hình '+result.count+'/3 lần. Lần tiếp theo hệ thống sẽ tự nộp bài.');}
+    }else {setExitWarning(true);notify('Đã ghi nhận lần thoát toàn màn hình thứ '+result.count+'.');}
    }catch(e:any){if(active)setMonitorError(e.message)}finally{exitPending.current=false}
   }
   document.addEventListener('fullscreenchange',onFullscreenChange);
@@ -33,7 +33,7 @@ export default function ExamTaking({data,files,setFiles,notify,assignmentId,csrf
  function receiveExam(exam:any){
   setAttemptExam(exam);setMonitorCount(exam.monitoring?.fullscreenExits||0);
   if(exam.monitoring?.autoSubmitted&&!autoSubmitting){
-   setAutoSubmitting(true);notify('Đã ghi nhận lần thoát thứ tư. Hệ thống sẽ hoàn tất tự nộp bài.');
+   setAutoSubmitting(true);notify('Đã ghi nhận thoát toàn màn hình. Hệ thống sẽ tự nộp lượt hiện tại và chấm các câu đã trả lời.');
    setTimeout(()=>{const form=root.current?.closest('form') as HTMLFormElement|null;if(!form)return;const hidden=form.querySelector('input[name="autoSubmitted"]') as HTMLInputElement|null;if(hidden)hidden.value='true';form.querySelectorAll('[required]').forEach(el=>el.removeAttribute('required'));form.requestSubmit()},0);
   }
  }
@@ -43,9 +43,9 @@ export default function ExamTaking({data,files,setFiles,notify,assignmentId,csrf
   setStarted(true);
  }
  return <div className="exam-taking" ref={root}>
-  {exitWarning&&<div className="exam-exit-warning" role="alertdialog" aria-modal="true" aria-labelledby="exam-exit-warning-title"><section><h3 id="exam-exit-warning-title">Cảnh báo: Bạn đã thoát màn hình thi</h3><p>Bài làm vẫn đang được tính giờ. Bạn cần quay lại toàn màn hình để tiếp tục. Đã thoát {monitorCount}/3 lần cho phép; lần tiếp theo hệ thống sẽ tự nộp bài.</p><div className="toolbar"><button type="button" onClick={async()=>{setExitWarning(false);try{const target=root.current?.closest('.exam-taking-panel') as HTMLElement|null;await target?.requestFullscreen?.()}catch{setMonitorError('Không thể bật lại toàn màn hình. Hãy nhấn F11 hoặc nút Bật lại toàn màn hình.')}}}>Quay lại làm bài</button><button type="button" className="secondary" onClick={()=>setExitWarning(false)}>Đóng cảnh báo</button></div></section></div>}
+  {exitWarning&&<div className="exam-exit-warning" role="alertdialog" aria-modal="true" aria-labelledby="exam-exit-warning-title"><section><h3 id="exam-exit-warning-title">Cảnh báo: Bạn đã thoát màn hình thi</h3><p>Bài làm vẫn đang được tính giờ. Bạn cần quay lại toàn màn hình để tiếp tục. Đã thoát {monitorCount} lần. Mỗi lần thoát toàn màn hình, hệ thống tự nộp lượt hiện tại và chấm các câu đã trả lời.</p><div className="toolbar"><button type="button" onClick={async()=>{setExitWarning(false);try{const target=root.current?.closest('.exam-taking-panel') as HTMLElement|null;await target?.requestFullscreen?.()}catch{setMonitorError('Không thể bật lại toàn màn hình. Hãy nhấn F11 hoặc nút Bật lại toàn màn hình.')}}}>Quay lại làm bài</button><button type="button" className="secondary" onClick={()=>setExitWarning(false)}>Đóng cảnh báo</button></div></section></div>}
   {!started?<section className="exam-start-gate"><h3>Sẵn sàng làm bài?</h3><p>Nhấn nút bên dưới để mở toàn màn hình và bắt đầu tính giờ. Hệ thống ghi nhận mỗi lần thoát toàn màn hình.</p><button type="button" onClick={beginExam}>⛶ Bắt đầu làm bài · Bật toàn màn hình</button>{monitorError&&<p role="status" className="exam-clock-error">{monitorError}</p>}</section>:<>
-   <div className="exam-monitor-banner"><b>Giám sát toàn màn hình</b><span>Đã thoát: {monitorCount}/3 lần cho phép</span>{data.minimumScore>0&&<span>Điểm tối thiểu: {data.minimumScore}/{data.gradingScale||10}</span>}<button type="button" className="secondary mini" onClick={()=>{const target=root.current?.closest('.exam-taking-panel') as HTMLElement|null;target?.requestFullscreen?.()}}>Bật lại toàn màn hình</button></div>
+   <div className="exam-monitor-banner"><b>Giám sát toàn màn hình</b><span>Đã thoát: {monitorCount} lần · mỗi lần thoát sẽ tự nộp bài</span>{data.minimumScore>0&&<span>Điểm tối thiểu: {data.minimumScore}/{data.gradingScale||10}</span>}<button type="button" className="secondary mini" onClick={()=>{const target=root.current?.closest('.exam-taking-panel') as HTMLElement|null;target?.requestFullscreen?.()}}>Bật lại toàn màn hình</button></div>
    {monitorError&&<p role="alert" className="exam-clock-error">{monitorError}</p>}
    <input type="hidden" name="autoSubmitted" value="false"/>
    <div className="exam-taking-layout"><section className="exam-paper"><div className="row"><h3>{data.title||'Đề bài'}</h3>{data.examCode&&<b>Mã đề {data.examCode}</b>}</div><MathText text={data.body}/>{(data.file?.mime==='application/pdf'||/\\.pdf$/i.test(data.file?.name||''))?<Suspense fallback={<p role="status">Đang tải các trang đề thi…</p>}><ExamPdfView file={data.file}/></Suspense>:<>{data.file&&data.file.downloadAllowed!==false&&<a href={data.file.url}>Tải đề bài ↓</a>}{data.file?.downloadAllowed===false&&typeof data.file.preview==='string'&&<MathText text={data.file.preview}/>} {data.questions?.map((q:any,i:number)=><div className="question" key={i}><b>Câu {i+1}. {q.points!==undefined&&`(${q.points} điểm)`}</b><MathText text={q.text}/>{q.answers?.map((a:string,j:number)=><div className="exam-answer-line" key={j}><b>{q.type==='truefalse'?'abcd'[j]:'ABCD'[j]}.</b><MathText text={a}/></div>)}</div>)}{data.essays?.map((q:any,i:number)=><div className="question" key={i}><b>Câu {(data.questions?.length||0)+i+1} · Tự luận ({q.points} điểm)</b><MathText text={q.text}/></div>)}</>}</section>

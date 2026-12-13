@@ -975,11 +975,11 @@ def create_app(config=None):
   if not frozen:fail('Chưa bắt đầu lượt làm bài.',409)
   data=json.loads(frozen['data']);monitor=data.setdefault('monitoring',{'fullscreenExits':0,'events':[],'autoSubmitted':False})
   if p.get('event')!='fullscreen_exit':fail('Sự kiện giám sát không hợp lệ.')
-  if monitor.get('fullscreenExits',0)>=4:return jsonify(count=monitor['fullscreenExits'],autoSubmit=True,events=monitor.get('events',[]))
   monitor['fullscreenExits']=int(monitor.get('fullscreenExits',0))+1
   monitor.setdefault('events',[]).append({'number':monitor['fullscreenExits'],'at':now(),'type':'fullscreen_exit'})
-  auto=monitor['fullscreenExits']>3
-  if auto:monitor['autoSubmitted']=True
+  # Every fullscreen exit closes this attempt; the client submits the answers already entered.
+  auto=True
+  monitor['autoSubmitted']=True
   g.db.execute(update(attempt_exams).where(key).values(data=json.dumps(data,ensure_ascii=False)))
   return jsonify(count=monitor['fullscreenExits'],autoSubmit=auto,events=monitor['events'])
  @app.post('/api/exams/<rid>/clock')
