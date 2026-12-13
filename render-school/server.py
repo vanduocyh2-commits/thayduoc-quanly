@@ -1385,7 +1385,14 @@ def create_app(config=None):
   elif a=='grade':
    sub=one(submissions,submissions.c.id==text(p.get('id')))
    if not sub:fail('Không tìm thấy bài nộp.',404)
-   r=one(records,records.c.id==sub['assignment_id']);assess(r);score=p.get('score')
+    r=one(records,records.c.id==sub['assignment_id'])
+    if not r:fail('Không tìm thấy đề của bài nộp.',404)
+    if g.member['role']=='teacher' and not may_teach(g.member,get_course(r['course_id'])):
+     source_id=json.loads(r['data']).get('bankSourceId')
+     source=one(records,and_(records.c.id==source_id,records.c.kind=='assignment')) if source_id else None
+     if not source or source['author_id']!=g.member['id']:fail('Bạn không được phân công lớp này hoặc không phải tác giả đề gốc.',403)
+    elif g.member['role'] not in ['teacher','admin']:fail('Chỉ giáo viên được chấm bài.',403)
+    score=p.get('score')
    exam_scale=float(json.loads(r['data']).get('gradingScale',10))
    if type(score) not in [int,float] or not math.isfinite(score) or not 0<=score<=exam_scale:fail('Điểm từ 0 đến '+str(exam_scale)+'.')
    g.db.execute(select(courses).where(courses.c.id==r['course_id']).with_for_update()).first()
