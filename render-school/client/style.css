@@ -55,3 +55,6 @@
 @media(max-width:740px){.exam-taking-layout,.exam-taking-panel:fullscreen .exam-taking-layout{grid-template-columns:minmax(0,1fr)!important}.exam-taking-layout>.exam-paper,.exam-taking-layout>.exam-response{grid-column:1!important;grid-row:auto!important}}
 
 .student-account-edit-overlay{position:fixed;inset:0;z-index:12000;display:flex;align-items:center;justify-content:center;padding:20px;background:rgba(15,23,42,.58);overflow:auto}.student-account-edit-dialog{width:min(560px,100%);max-height:min(90vh,760px);overflow:auto;background:#fff;border:1px solid #dbe3ec;border-radius:16px;padding:24px;box-shadow:0 20px 70px rgba(0,0,0,.3)}.student-account-edit-dialog form>label{display:block;margin:14px 0}.student-account-edit-dialog input:not([type=checkbox]):not([type=radio]){display:block;width:100%;margin-top:6px}.student-account-edit-dialog .actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px}
+
+.student-accounts .bulk-option{display:flex!important;flex-direction:row;align-items:center;justify-content:flex-start;gap:10px;width:100%;margin:12px 0;font-weight:600;line-height:1.45}.student-accounts .bulk-option input[type=radio]{display:inline-block;width:16px;height:16px;min-width:16px;flex:0 0 16px;margin:0;justify-self:start;align-self:center;padding:0}
+.student-accounts fieldset .bulk-option{margin:12px 0}
