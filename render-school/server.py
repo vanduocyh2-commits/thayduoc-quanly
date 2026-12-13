@@ -580,7 +580,7 @@ def create_app(config=None):
     g.db.execute(insert(records).values(**row));existing.append(row);q['bankId']=bank_id
  def assess(r):
   c=get_course(r['course_id'])
-  if not may_teach(g.member,c) and not (g.member['role']=='teacher' and r['author_id']==g.member['id']):fail('Bạn không có quyền quản lý bài giao này.',403)
+  if not may_teach(g.member,c):fail('Bạn không có quyền quản lý bài giao này.',403)
   return c
  def source_record(r):
   d=json.loads(r['data']);sid=d.get('bankSourceId') or r['id']
@@ -589,10 +589,14 @@ def create_app(config=None):
   return root
  def own_source(r):
   root=source_record(r)
+  if not may_teach(g.member,get_course(root['course_id'])):fail('Bạn không được phân công lớp / môn chứa đề gốc này.',403)
   if g.member['role']!='admin' and (g.member['role']!='teacher' or root['author_id']!=g.member['id']):fail('Chỉ tác giả được sửa hoặc xóa đề gốc.',403)
   return root
  def exam_read(r):
-  if g.member['role'] in ['teacher','admin']:return get_course(r['course_id'])
+  if g.member['role'] in ['teacher','admin']:
+   c=get_course(r['course_id'])
+   if not may_teach(g.member,c):fail('Bạn không được phân công lớp / môn này.',403)
+   return c
   c=read(r['course_id'])
   if json.loads(r['data']).get('bankOnly'):fail('Đề chưa được giao cho lớp.',403)
   if not matches_grade(json.loads(r['data']),c):fail('Đề không thuộc khối lớp của bạn.',403)
@@ -763,8 +767,7 @@ def create_app(config=None):
   require_member();run_assignment_reminders(g.db);m=g.member;all_rs=rows(records);all_es=rows(enrollments);all_cs=rows(courses)
   for c in all_cs:
    config=next((json.loads(r['data']) for r in all_rs if r['kind']=='courseConfig' and r['course_id']==c['id']),{});c['grade']=config.get('grade') or class_grade(c)
-  authored={r['course_id'] for r in all_rs if r['kind']=='assignment' and r['author_id']==m['id'] and not json.loads(r['data']).get('bankOnly')}
-  cs=[c for c in all_cs if may_teach(m,c) or (m['role']=='teacher' and c['id'] in authored) or (m['role']=='student' and any(e['course_id']==c['id'] and e['member_id']==m['id'] for e in all_es))];ids={c['id'] for c in cs};es=[e for e in all_es if e['course_id'] in ids and (m['role']!='student' or e['member_id']==m['id'])]
+  cs=[c for c in all_cs if may_teach(m,c) or (m['role']=='student' and any(e['course_id']==c['id'] and e['member_id']==m['id'] for e in all_es))];ids={c['id'] for c in cs};es=[e for e in all_es if e['course_id'] in ids and (m['role']!='student' or e['member_id']==m['id'])]
   all_ms=rows(members);ms=all_ms
   if m['role']!='admin':ms=[x for x in ms if x['id']==m['id'] or any(c['teacher_id']==x['id'] for c in cs) or (m['role']=='teacher' and any(e['member_id']==x['id'] for e in es))]
   ms=[public_member(x) for x in ms]
@@ -778,7 +781,7 @@ def create_app(config=None):
     if m['role']!='student' and not d.get('restoredAt'):removed.append({k:v for k,v in {**d,'id':r['id'],'course_id':r['course_id']}.items() if k in ['id','course_id','memberId','name','code','removedAt']})
     continue
    if r['kind'] in ['attendance','grade'] and (r['course_id'],d.get('memberId')) not in active_enrollments:continue
-   if m['role']=='teacher' and not may_teach(m,c) and (r['kind']!='assignment' or r['author_id']!=m['id']):continue
+   if m['role']=='teacher' and not may_teach(m,c):continue
    if m['role']=='student' and r['kind']=='assignment' and not matches_grade(d,c):continue
    if m['role']=='student':
     if r['kind']=='message' and d.get('parentReminder'):continue
@@ -805,7 +808,7 @@ def create_app(config=None):
   ss=[]
   for sub in all_subs:
    a=next((r for r in all_rs if r['id']==sub['assignment_id']),None)
-   if a and a['course_id'] in ids and (m['role']!='teacher' or a['author_id']==m['id'] or may_teach(m,next(c for c in all_cs if c['id']==a['course_id']))) and (m['role']!='student' or matches_grade(json.loads(a['data']),next(c for c in all_cs if c['id']==a['course_id']))) and (a['course_id'],sub['member_id']) in active_enrollments and (m['role']!='student' or sub['member_id']==m['id']):
+   if a and a['course_id'] in ids and (m['role']!='teacher' or may_teach(m,next(c for c in all_cs if c['id']==a['course_id']))) and (m['role']!='student' or matches_grade(json.loads(a['data']),next(c for c in all_cs if c['id']==a['course_id']))) and (a['course_id'],sub['member_id']) in active_enrollments and (m['role']!='student' or sub['member_id']==m['id']):
     sd=with_best_result(attach_attempt_times(json.loads(sub['data']),sub['created_at'],{c['attempt']:c['started_at'] for c in clock_rows if c['assignment_id']==sub['assignment_id'] and c['member_id']==sub['member_id']}),sub['created_at'])
     if m['role']=='student':
      for row in [sd]+sd.get('history',[])+([sd['bestAttempt']] if sd.get('bestAttempt') else []):
@@ -820,6 +823,7 @@ def create_app(config=None):
   lib=[]
   for r in sorted(all_rs,key=lambda x:x['created_at'],reverse=True):
    if r['kind'] not in ['library','outline','assignment']:continue
+   if m['role']=='teacher' and r['kind'] in ['outline','assignment'] and r['course_id'] not in ids:continue
    d=json.loads(r['data'])
    if d.get('bankArchivedAt'):continue
    if r['kind']=='assignment':
@@ -835,12 +839,12 @@ def create_app(config=None):
    lib.append({**r,'data':d,'course_label':(c['name']+' · '+c['subject']) if c else 'Lớp / môn đã xóa','author_name':next((x['name'] for x in all_ms if x['id']==r['author_id']),'Giáo viên')})
   question_bank=[]
   if m['role'] in ['admin','teacher']:
-   for row in sorted((r for r in all_rs if r['kind']=='questionBank'),key=lambda x:x['created_at'],reverse=True):
+   for row in sorted((r for r in all_rs if r['kind']=='questionBank' and (m['role']=='admin' or r['course_id'] in ids)),key=lambda x:x['created_at'],reverse=True):
     bank_data=json.loads(row['data'])
     if str(bank_data.get('grade') or '') not in ['10','11','12']:continue
     course_row=next((x for x in all_cs if x['id']==row['course_id']),None)
     question_bank.append({**row,'data':bank_data,'course_label':(course_row['name']+' · '+course_row['subject']) if course_row else 'Lớp / môn đã xóa','author_name':next((x['name'] for x in all_ms if x['id']==row['author_id']),'Giáo viên')})
-  return jsonify(questionBank=question_bank,classRequests=[{**r,'data':json.loads(r['data'])} for r in rows(class_requests) if m['role']=='admin' or m['role']=='teacher' and r['author_id']==m['id']],teacherRegistrations=[{k:r[k] for k in ['id','username','name','email','status','created_at']} for r in rows(teacher_registrations) if r['status']=='pending'] if m['role']=='admin' else [],assignmentCourses=all_cs if m['role']!='student' else [],me=public_member(dict(m)),removedStudents=removed,members=ms,courses=cs,enrollments=es,records=rs,submissions=ss,library=lib,rosters=[{**r,'data':json.loads(r['data'])} for r in rows(rosters) if m['role']=='admin' or (m['role']=='teacher' and r['author_id']==m['id'] and r['course_id'] in ids)])
+  return jsonify(questionBank=question_bank,classRequests=[{**r,'data':json.loads(r['data'])} for r in rows(class_requests) if m['role']=='admin' or m['role']=='teacher' and r['author_id']==m['id']],teacherRegistrations=[{k:r[k] for k in ['id','username','name','email','status','created_at']} for r in rows(teacher_registrations) if r['status']=='pending'] if m['role']=='admin' else [],assignmentCourses=all_cs if m['role']=='admin' else cs if m['role']=='teacher' else [],me=public_member(dict(m)),removedStudents=removed,members=ms,courses=cs,enrollments=es,records=rs,submissions=ss,library=lib,rosters=[{**r,'data':json.loads(r['data'])} for r in rows(rosters) if m['role']=='admin' or (m['role']=='teacher' and r['author_id']==m['id'] and r['course_id'] in ids)])
  @app.get('/api/grades/export')
  def export_gradebook():
   from gradebook_export import build_gradebook
