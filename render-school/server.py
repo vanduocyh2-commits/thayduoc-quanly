@@ -1008,7 +1008,12 @@ def create_app(config=None):
   else:started=clock['started_at']
   deadlines=[]
   if d.get('minutes'):deadlines.append(started+int(d['minutes'])*60)
-  if d.get('due'):deadlines.append(int(parse_date(d['due'])))
+  if d.get('due'):
+   due_value=str(d['due']).strip()
+   due_timestamp=parse_date(due_value)
+   # Date-only deadlines mean the end of that calendar day, not midnight at its start.
+   if re.fullmatch(r'\\d{4}-\\d{2}-\\d{2}',due_value):due_timestamp+=86400-1
+   deadlines.append(int(due_timestamp))
   return jsonify(startedAt=started*1000,deadline=min(deadlines)*1000 if deadlines else None,serverNow=current*1000,attempt=attempt,exam={**{k:v for k,v in d.items() if k not in ('variants','answerGuide','answerNotes','resources','_reminderSent')},'monitoring':d.get('monitoring',{}),'questions':[{k:v for k,v in q.items() if k not in ('correct','outcome')} for q in d.get('questions',[])],'essays':[{k:v for k,v in q.items() if k not in ('correct','outcome')} for q in d.get('essays',[])]})
  @app.post('/api/school')
  @app.post('/api/exams')
