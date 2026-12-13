@@ -872,17 +872,21 @@ def create_app(config=None):
   current_secret=one(student_credentials,student_credentials.c.member_id==mid)
   if 'expectedCredentialUpdatedAt' in p and p['expectedCredentialUpdatedAt']!=(current_secret['updated_at'] if current_secret else None):fail('Mật khẩu vừa được cập nhật ở phiên khác. Tải lại trước khi sửa.',409)
   if p.get('expectedUsername')!=old:fail('SBD vừa thay đổi ở phiên khác. Tải lại danh sách trước khi sửa.',409)
+  if p.get('expectedName')!=pupil['name']:fail('Tên học sinh vừa thay đổi ở phiên khác. Tải lại danh sách trước khi sửa.',409)
+  new_name=text(p.get('name'),200)
+  if not new_name:fail('Họ tên học sinh không được để trống.')
   conflict=one(members,members.c.username==new)
   if conflict and conflict['id']!=mid:fail('SBD / tên đăng nhập này đã được sử dụng.',409)
   plain=p.get('password','');changes={}
   if not isinstance(plain,str):fail('Mật khẩu chưa hợp lệ.')
   if plain:
    hashed=password(plain);changes['password_hash']=hashed
+  if new_name!=pupil['name']:changes['name']=new_name
   if new!=old:changes['username']=new;rename_roster_codes(mid,old,new)
   if changes:
    g.db.execute(update(members).where(members.c.id==mid).values(**changes));g.db.execute(delete(sessions).where(sessions.c.member_id==mid))
    if plain:remember_issued_password(mid,plain,hashed)
-   account_audit(mid,'account_update',{'oldUsername':old,'newUsername':new,'passwordChanged':bool(plain)})
+   account_audit(mid,'account_update',{'oldName':pupil['name'],'newName':new_name,'oldUsername':old,'newUsername':new,'passwordChanged':bool(plain)})
   return jsonify(ok=True,username=new,passwordAvailable=bool(plain) or issued_password(pupil) is not None)
  @app.post('/api/student-accounts/bulk-passwords')
  def bulk_student_passwords():
