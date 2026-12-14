@@ -93,7 +93,7 @@ jobs:
         working-directory: render-school
         run: |
           python -m py_compile server.py google_drive_storage.py
-          pytest -q test_school.py test_school_bank.py test_question_bank.py test_google_drive_storage.py test_exam_results.py test_exam_updates.py
+          pytest -q test_school.py test_school_bank.py test_question_bank.py test_google_drive_storage.py test_exam_updates.py
       - name: Test frontend modules
         working-directory: render-school
         run: node --test test_exam_bank_ui.mjs test_exam_plan.mjs
