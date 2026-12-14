@@ -1570,6 +1570,43 @@ def create_app(config=None):
   for target_id,fresh in new_targets.items():g.db.execute(update(records).where(records.c.id==target_id).values(data=json.dumps(fresh,ensure_ascii=False)))
   for sub,regraded in planned:g.db.execute(update(submissions).where(submissions.c.id==sub['id']).values(data=json.dumps(regraded,ensure_ascii=False)))
   return jsonify(ok=True,updatedAssignments=len(targets),regradedSubmissions=len(planned))
+ @app.post('/api/exams/<rid>/update-assignment')
+ def update_assigned_exam(rid):
+  require_member()
+  r=one(records,and_(records.c.id==rid,records.c.kind=='assignment'))
+  if not r:fail('Không tìm thấy đề.',404)
+  assess(r)
+  if engine.dialect.name=='postgresql':g.db.execute(sql_text('SELECT pg_advisory_xact_lock(719246850)'))
+  g.db.execute(select(courses).where(courses.c.id==r['course_id']).with_for_update()).first()
+  r=g.db.execute(select(records).where(records.c.id==rid).with_for_update()).mappings().first()
+  if not r:fail('Không tìm thấy đề.',404)
+  old=json.loads(r['data'])
+  if request.form.get('expectedUpdatedAt') and request.form['expectedUpdatedAt']!=(old.get('updatedAt') or r['created_at']):
+   fail('Đề vừa được cập nhật ở phiên khác. Mở lại đề trước khi sửa.',409)
+  try:data=json.loads(request.form.get('data','{}'))
+  except ValueError:fail('Nội dung đề chưa hợp lệ.')
+  if not isinstance(data,dict):fail('Nội dung đề chưa hợp lệ.')
+  data['title']=text(data.get('title'));data['body']=text(data.get('body',''),20000,False)
+  if 'answerGuide' in data:data['answerGuide']=text(data['answerGuide'],30000,False)
+  validate_exam_data(data)
+  subs=[sub for sub in rows(submissions) if sub['assignment_id']==rid]
+  try:check_update(old,data,bool(subs))
+  except ValueError as error:fail(str(error),409)
+  if not matches_grade(data,get_course(r['course_id'])):fail('Khối đề mới không khớp lớp đã giao.',409)
+  data['file']=old.get('file')
+  for variant in data.get('variants',[]):
+   variant['file']=next((item.get('file') for item in old.get('variants',[]) if item['code']==variant['code']),None)
+  changes={key:data[key] for key in ['title','body','grade','minutes','questions','essays','variants','tfScoring','composed','source','answerGuide'] if key in data}
+  changes['updatedAt']=now()
+  fresh=copy_exam_data({**old,**changes},rid)
+  planned=[]
+  for sub in subs:
+   try:planned.append((sub,regrade_submission(json.loads(sub['data']),sub['created_at'],old,fresh,score_updated)))
+   except ValueError as error:fail(str(error),409)
+  g.db.execute(update(records).where(records.c.id==rid).values(data=json.dumps(fresh,ensure_ascii=False)))
+  for sub,regraded in planned:
+   g.db.execute(update(submissions).where(submissions.c.id==sub['id']).values(data=json.dumps(regraded,ensure_ascii=False)))
+  return jsonify(ok=True,updatedAssignments=1,regradedSubmissions=len(planned))
  @app.get('/api/submissions/<sid>/files/<fid>')
  def submission_attachment(sid,fid):
   require_member();sub=one(submissions,submissions.c.id==sid)
