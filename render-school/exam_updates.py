@@ -39,7 +39,9 @@ def regrade_submission(data,created_at,old,new,score_questions):
   elif new['type']=='quiz':row['score']=earned
   else:
    row['quizScore']=earned
-   if valid_score(row.get('score')) and valid_score(previous_quiz):row['score']=round(max(0,min(10,earned+max(0,row['score']-previous_quiz))),2)
+   if valid_score(row.get('score')) and valid_score(previous_quiz):
+    max_score=float(new.get('gradingScale',10)) if new.get('composed') else 10
+    row['score']=round(max(0,min(max_score,earned+max(0,row['score']-previous_quiz))),2)
   row['regraded']=True
  latest=data.get('attemptCount',1);data.update(attempts[latest])
  data['history']=[attempts.get(row.get('attemptCount',1),row) for row in data.get('history',[])]
