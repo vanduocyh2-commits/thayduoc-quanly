@@ -397,10 +397,10 @@ def create_app(config=None):
   try:return drive_refresh_access_token(refresh,client_id,client_secret)
   except DriveError as error:fail('Google Drive không cấp quyền truy cập: '+str(error),503)
  def use_exam_object_storage(uploaded=None):
-  # New files under 1 MiB stay in PostgreSQL; larger files require Google Drive.
-  if uploaded is None or int(uploaded.get('size') or 0)<1024*1024:return ''
+  # Every PDF, regardless of size, is stored in private Google Drive.
+  if uploaded is None or uploaded.get('mime')!='application/pdf':return ''
   if not os.getenv('GOOGLE_DRIVE_FOLDER_ID','').strip():fail('Chưa cấu hình thư mục Google Drive đích.',503)
-  if not drive_refresh_token():fail('Tệp từ 1 MB cần Google Drive. Quản trị viên hãy kết nối Google Drive trước khi tải lên.',503)
+  if not drive_refresh_token():fail('Chưa kết nối Google Drive. Quản trị viên hãy hoàn tất kết nối trước khi tải PDF lên.',503)
   return 'drive'
  def save_exam_object(record_id,slot,uploaded):
   provider=use_exam_object_storage(uploaded)
