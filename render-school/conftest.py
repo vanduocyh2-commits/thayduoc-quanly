@@ -9,7 +9,7 @@ import server
 
 
 @pytest.fixture(autouse=True)
-def fake_google_drive(monkeypatch, app):
+def fake_google_drive(monkeypatch, request):
     objects = {}
     folder_id = "test-drive-folder"
     refresh_token = "test-refresh-token"
@@ -19,16 +19,19 @@ def fake_google_drive(monkeypatch, app):
 
     # The refresh token is stored exactly as production stores it, encrypted
     # with the test app's SECRET_KEY, in this isolated test database.
-    key = base64.urlsafe_b64encode(hashlib.sha256(app.config["SECRET_KEY"].encode()).digest())
-    encrypted = Fernet(key).encrypt(refresh_token.encode()).decode()
-    with app.extensions["school_engine"].begin() as db:
-        db.execute(
-            server.integrations.insert().values(
-                id="google_drive_refresh_token",
-                value=encrypted,
-                updated_at="2026-01-01T00:00:00Z",
+    # Only seed a token when this test actually creates the school app.
+    if "app" in request.fixturenames:
+        app = request.getfixturevalue("app")
+        key = base64.urlsafe_b64encode(hashlib.sha256(app.config["SECRET_KEY"].encode()).digest())
+        encrypted = Fernet(key).encrypt(refresh_token.encode()).decode()
+        with app.extensions["school_engine"].begin() as db:
+            db.execute(
+                server.integrations.insert().values(
+                    id="google_drive_refresh_token",
+                    value=encrypted,
+                    updated_at="2026-01-01T00:00:00Z",
+                )
             )
-        )
 
     monkeypatch.setattr(server, "drive_refresh_access_token", lambda *_: "test-access-token")
 
