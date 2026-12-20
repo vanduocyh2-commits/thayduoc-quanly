@@ -1761,8 +1761,35 @@ def create_app(config=None):
      except Exception:logging.exception('Could not remove unverified migration upload %s',file_id)
      results.append({'file':old['name'],'status':'verification_failed','size':len(source)});uploaded_count+=1;continue
     values={'id':uid(),'record_id':old['record_id'],'slot':slot,'storage_key':key,'name':old['name'],'mime':old['mime'],'size':old['size']}
-    g.db.execute(insert(exam_object_files).values(**values));g.external_uploads.append(key)
-    results.append({'file':old['name'],'status':'migrated_and_verified','size':len(source),'sha256':hashlib.sha256(source).hexdigest()})
+    inserted=False
+    for attempt in range(4):
+     try:
+      # Isolate each metadata write from the long-lived request transaction.
+      with engine.begin() as migration_db:
+       migration_db.execute(insert(exam_object_files).values(**values))
+      inserted=True
+      break
+     except Exception as db_error:
+      sqlstate=getattr(getattr(db_error,'orig',None),'sqlstate',None)
+      if sqlstate in ('40P01','40001') and attempt<3:
+       time.sleep(0.15*(2**attempt))
+       continue
+      if sqlstate=='23505':
+       # Another administrator request may have completed the same file.
+       with engine.connect() as check_db:
+        concurrent=check_db.execute(select(exam_object_files).where(and_(exam_object_files.c.record_id==old['record_id'],exam_object_files.c.slot==slot))).mappings().first()
+       if concurrent and concurrent['storage_key'].startswith('gdrive:'):
+        concurrent_bytes=drive_download_file(token,concurrent['storage_key'][7:])
+        if len(concurrent_bytes)==len(source) and hmac.compare_digest(hashlib.sha256(concurrent_bytes).digest(),digest):
+         drive_delete_file(token,file_id);file_id=''
+         results.append({'file':old['name'],'status':'already_verified','size':len(source)})
+         inserted=True
+         break
+      raise
+    if not inserted:raise RuntimeError('Không thể ghi nhận tệp sau các lần thử lại.')
+    if file_id:
+     g.external_uploads.append(key)
+     results.append({'file':old['name'],'status':'migrated_and_verified','size':len(source),'sha256':hashlib.sha256(source).hexdigest()})
    except Exception as error:
     if file_id:
      try:drive_delete_file(token,file_id)
