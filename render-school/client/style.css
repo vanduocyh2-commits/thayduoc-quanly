@@ -58,3 +58,11 @@
 
 .student-accounts .bulk-option{display:flex!important;flex-direction:row;align-items:center;justify-content:flex-start;gap:10px;width:100%;margin:12px 0;font-weight:600;line-height:1.45}.student-accounts .bulk-option input[type=radio]{display:inline-block;width:16px;height:16px;min-width:16px;flex:0 0 16px;margin:0;justify-self:start;align-self:center;padding:0}
 .student-accounts fieldset .bulk-option{margin:12px 0}
+
+
+/* Keep assignment date/time controls inside their own library card. */
+.course-card,.course-card .note,.course-card form,.course-card .fieldrow{min-width:0;max-width:100%}
+.course-card .fieldrow{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.course-card .fieldrow>label{min-width:0}
+.course-card input[type="datetime-local"]{display:block;width:100%;min-width:0;max-width:100%;font-size:clamp(12px,1.1vw,14px);padding:9px 7px}
+@media(max-width:900px){.course-card .fieldrow{grid-template-columns:minmax(0,1fr)}}
