@@ -19,4 +19,4 @@ COPY --from=frontend /frontend/static ./static
 RUN useradd --create-home school && chown -R school:school /app
 USER school
 RUN ["python", "-c", "import io; from docx import Document; from pdf_conversion import convert_docx_to_pdf; document=Document(); document.add_paragraph('Word to PDF deployment check'); source=io.BytesIO(); document.save(source); assert convert_docx_to_pdf(source.getvalue()).startswith(b'%PDF-'); print('Word-to-PDF self-check passed')"]
-CMD ["sh", "-c", "exec gunicorn wsgi:app --bind 0.0.0.0:${PORT:-10000} --workers 2 --threads 4 --timeout 60"]
+CMD ["sh", "-c", "exec gunicorn wsgi:app --bind 0.0.0.0:${PORT:-10000} --workers 1 --threads 2 --max-requests 200 --max-requests-jitter 40 --timeout 60"]
