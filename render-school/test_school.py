@@ -120,7 +120,8 @@ def test_shared_library_and_file_permissions(client,app):
  assert upload(t1,fields,'bad.html').status_code==400
  r=upload(t1,fields,'ham-so.pdf');assert r.status_code==200
  rid=r.json['id'];path='/api/library/'+rid+'/file'
- assert len(state(t2)['library'])==1
+ assert state(t2)['library']==[]  # Teachers only see library items from assigned classes.
+ assert len(state(t1)['library'])==1
  assert state(s1)['library']==[]
  assert s1.get(path).status_code==403
  assert app.test_client().get(path).status_code==401
