@@ -1735,22 +1735,22 @@ def create_app(config=None):
   token=drive_access_token();payload=body();limit=payload.get('limit',5)
   if type(limit) is not int or not 1<=limit<=5:fail('Mỗi đợt chỉ được chuyển từ 1 đến 5 tệp.',400)
   legacy=g.db.execute(select(exam_files).where(exam_files.c.mime=='application/pdf').order_by(exam_files.c.id)).mappings().all()
-  results=[];processed=0
+  results=[];uploaded_count=0
   for old in legacy:
-   if processed>=limit:break
    slot='variant:'+str(old['code'])
    existing=one(exam_object_files,and_(exam_object_files.c.record_id==old['record_id'],exam_object_files.c.slot==slot))
+   source=bytes(old['content'])
    if existing:
     if not existing['storage_key'].startswith('gdrive:'):
-     results.append({'file':old['name'],'status':'conflict','message':'Đã có đối tượng lưu trữ khác; giữ nguyên bản gốc.'});processed+=1;continue
+     results.append({'file':old['name'],'status':'conflict','message':'Đã có đối tượng lưu trữ khác; giữ nguyên bản gốc.'});continue
     try:
      copied=drive_download_file(token,existing['storage_key'][7:])
-     source=bytes(old['content'])
      same=(len(copied)==len(source) and hmac.compare_digest(hashlib.sha256(copied).digest(),hashlib.sha256(source).digest()))
      results.append({'file':old['name'],'status':'already_verified' if same else 'verification_failed','size':len(source)})
     except DriveError as error:results.append({'file':old['name'],'status':'read_failed','message':str(error)})
-    processed+=1;continue
-   source=bytes(old['content']);file_id=''
+    continue
+   if uploaded_count>=limit:continue
+   file_id=''
    try:
     info=drive_upload_file(token,old['name'],old['mime'],source,os.getenv('GOOGLE_DRIVE_FOLDER_ID','').strip())
     file_id=info['id'];key='gdrive:'+file_id
@@ -1759,7 +1759,7 @@ def create_app(config=None):
     if len(copied)!=len(source) or not hmac.compare_digest(hashlib.sha256(copied).digest(),digest):
      try:drive_delete_file(token,file_id)
      except Exception:logging.exception('Could not remove unverified migration upload %s',file_id)
-     results.append({'file':old['name'],'status':'verification_failed','size':len(source)});processed+=1;continue
+     results.append({'file':old['name'],'status':'verification_failed','size':len(source)});uploaded_count+=1;continue
     values={'id':uid(),'record_id':old['record_id'],'slot':slot,'storage_key':key,'name':old['name'],'mime':old['mime'],'size':old['size']}
     g.db.execute(insert(exam_object_files).values(**values));g.external_uploads.append(key)
     results.append({'file':old['name'],'status':'migrated_and_verified','size':len(source),'sha256':hashlib.sha256(source).hexdigest()})
@@ -1769,9 +1769,12 @@ def create_app(config=None):
      except Exception:logging.exception('Could not clean failed migration upload %s',file_id)
     logging.exception('Legacy exam PDF migration failed for %s',old['id'])
     results.append({'file':old['name'],'status':'failed','message':str(error)})
-   processed+=1
-  remaining=g.db.execute(select(func.count()).select_from(exam_files).where(exam_files.c.mime=='application/pdf')).scalar_one()-g.db.execute(select(func.count()).select_from(exam_object_files).where(exam_object_files.c.slot.like('variant:%'))).scalar_one()
-  return jsonify(processed=processed,results=results,legacyPdfCount=len(legacy),remaining=max(0,remaining),originalsPreserved=True)
+   uploaded_count+=1
+  remaining=0
+  for old in legacy:
+   slot='variant:'+str(old['code'])
+   if not one(exam_object_files,and_(exam_object_files.c.record_id==old['record_id'],exam_object_files.c.slot==slot)):remaining+=1
+  return jsonify(processed=uploaded_count,results=results,legacyPdfCount=len(legacy),remaining=remaining,originalsPreserved=True)
  @app.get('/api/exams/key-template')
  def exam_key_template():
   from openpyxl import Workbook
