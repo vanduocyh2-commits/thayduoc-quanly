@@ -312,7 +312,7 @@ def test_external_word_text_and_multiple_codes(client,app,monkeypatch):
  monkeypatch.setattr('server.convert_docx_to_pdf',lambda raw:b'%PDF-1.4\nconverted\n%%EOF')
  import io,json,copy
  from docx import Document
- from server import exam_files
+ from server import exam_object_files
  cid,cs=upload_test_accounts(client,app);teacher=cs['teacher'];student=cs['student']
  def inspect(raw,name):return teacher.post('/api/exams/inspect',data={'courseId':cid,'file':(io.BytesIO(raw),name)},headers={'Origin':'http://localhost','X-CSRF-Token':token(teacher)})
  assert inspect(b'not word','x.docx').status_code==400
@@ -333,7 +333,7 @@ def test_external_word_text_and_multiple_codes(client,app,monkeypatch):
  sub=state(teacher)['submissions'][0];assert sub['data']['attemptCount']==2 and sub['data']['score']==10 and len(sub['data']['history'])==1
  assert action(student,dict(action='submit',assignmentId=a['id'],answers=[0])).status_code==409
  assert action(teacher,dict(action='deleteRecord',id=a['id'])).status_code==200
- with app.extensions['school_engine'].connect() as db:assert not db.execute(select(exam_files)).first()
+ with app.extensions['school_engine'].connect() as db:assert not db.execute(select(exam_object_files)).first()
 
 def test_opening_time_and_answer_excel(client,app):
  import io,json
@@ -406,7 +406,7 @@ def test_word_conversion_endpoint_and_storage(client,app,monkeypatch):
  r=state(student)['records'][0];f=r['data']['file'];assert f['mime']=='application/pdf' and f['name']=='de_101.pdf'
  download=student.get(f['url']+'?preview=1');assert download.data==pdf and 'inline' in download.headers['Content-Disposition']
  with app.extensions['school_engine'].connect() as db:
-  f=db.execute(select(exam_files)).mappings().first();assert f['content']==pdf and f['mime']=='application/pdf'
+  f=db.execute(select(exam_object_files)).mappings().first();assert f['storage_key'].startswith('gdrive:') and f['mime']=='application/pdf' and f['size']==len(pdf)
  def broken(raw):raise ConversionError('Không chuyển được Word sang PDF.')
  monkeypatch.setattr('server.convert_docx_to_pdf',broken)
  assert save().status_code==503 and len(state(teacher)['records'])==1
