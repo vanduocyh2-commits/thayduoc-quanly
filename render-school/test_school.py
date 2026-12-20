@@ -386,7 +386,7 @@ def test_tn_maker_upload_and_download_template(client,app):
 def test_word_conversion_endpoint_and_storage(client,app,monkeypatch):
  import io,json
  from test_pdf_conversion import word_bytes
- from server import exam_files
+ from server import exam_object_files
  from pdf_conversion import ConversionError
  cid,cs=upload_test_accounts(client,app);teacher=cs['teacher'];student=cs['student']
  pdf=b'%PDF-1.4\nconverted exam\n%%EOF';calls=[]
