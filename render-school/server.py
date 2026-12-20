@@ -826,7 +826,7 @@ def create_app(config=None):
    if r['kind'] not in ['library','outline','assignment']:continue
    d=json.loads(r['data'])
    # Shared question-bank exams remain visible to teachers outside the source class; ordinary class records stay scoped.
-   if m['role']=='teacher' and r['kind']=='outline' and r['course_id'] not in ids:continue
+   if m['role']=='teacher' and r['kind'] in ['library','outline'] and r['course_id'] not in ids:continue
    if m['role']=='teacher' and r['kind']=='assignment' and r['course_id'] not in ids and not d.get('bankOnly') and not d.get('bankSourceId'):continue
    if d.get('bankArchivedAt'):continue
    if r['kind']=='assignment':
