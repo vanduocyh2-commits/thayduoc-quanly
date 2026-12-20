@@ -1802,6 +1802,55 @@ def create_app(config=None):
    slot='variant:'+str(old['code'])
    if not one(exam_object_files,and_(exam_object_files.c.record_id==old['record_id'],exam_object_files.c.slot==slot)):remaining+=1
   return jsonify(processed=uploaded_count,results=results,legacyPdfCount=len(legacy),remaining=remaining,originalsPreserved=True)
+ @app.post('/api/admin/cleanup-verified-exam-pdfs')
+ def cleanup_verified_exam_pdfs():
+  require_member();admin()
+  if not os.getenv('GOOGLE_DRIVE_FOLDER_ID','').strip():fail('Chưa cấu hình thư mục Google Drive đích.',503)
+  token=drive_access_token()
+  legacy=g.db.execute(select(exam_files).where(exam_files.c.mime=='application/pdf').order_by(exam_files.c.id)).mappings().all()
+  results=[];deleted=0
+  for old in legacy:
+   slot='variant:'+str(old['code'])
+   stored=one(exam_object_files,and_(exam_object_files.c.record_id==old['record_id'],exam_object_files.c.slot==slot))
+   if not stored or not stored['storage_key'].startswith('gdrive:'):
+    results.append({'file':old['name'],'status':'not_on_drive'});continue
+   source=bytes(old['content'])
+   try:
+    copied=drive_download_file(token,stored['storage_key'][7:])
+   except DriveError as error:
+    results.append({'file':old['name'],'status':'drive_read_failed','message':str(error)});continue
+   digest=hashlib.sha256(source).digest()
+   if len(copied)!=len(source) or not hmac.compare_digest(hashlib.sha256(copied).digest(),digest):
+    results.append({'file':old['name'],'status':'verification_failed','size':len(source)});continue
+   removed=False
+   for attempt in range(4):
+    try:
+     with engine.begin() as cleanup_db:
+      current=cleanup_db.execute(select(exam_files).where(exam_files.c.id==old['id'])).mappings().first()
+      if not current:
+       removed=True
+       break
+      # Recheck metadata pointer immediately before deleting the PostgreSQL copy.
+      current_object=cleanup_db.execute(select(exam_object_files).where(and_(exam_object_files.c.record_id==old['record_id'],exam_object_files.c.slot==slot))).mappings().first()
+      if not current_object or current_object['storage_key']!=stored['storage_key']:
+       raise RuntimeError('Liên kết Google Drive đã thay đổi; không xóa bản gốc.')
+      current_bytes=bytes(current['content'])
+      if len(current_bytes)!=len(copied) or not hmac.compare_digest(hashlib.sha256(current_bytes).digest(),hashlib.sha256(copied).digest()):
+       raise RuntimeError('Bản gốc thay đổi trong lúc xác minh; không xóa.')
+      cleanup_db.execute(delete(exam_files).where(exam_files.c.id==old['id']))
+     removed=True
+     break
+    except Exception as db_error:
+     sqlstate=getattr(getattr(db_error,'orig',None),'sqlstate',None)
+     if sqlstate in ('40P01','40001') and attempt<3:
+      time.sleep(0.15*(2**attempt));continue
+     logging.exception('Verified PDF cleanup failed for %s',old['id'])
+     break
+   if removed:
+    deleted+=1;results.append({'file':old['name'],'status':'original_removed_after_verification','size':len(source),'sha256':hashlib.sha256(source).hexdigest()})
+   else:results.append({'file':old['name'],'status':'cleanup_failed'})
+  remaining=g.db.execute(select(func.count()).select_from(exam_files).where(exam_files.c.mime=='application/pdf')).scalar_one()
+  return jsonify(deleted=deleted,remaining=remaining,results=results,driveFilesPreserved=True,onlyVerifiedOriginalsRemoved=True)
  @app.get('/api/exams/key-template')
  def exam_key_template():
   from openpyxl import Workbook
