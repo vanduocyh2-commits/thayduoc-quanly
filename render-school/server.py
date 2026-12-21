@@ -1925,23 +1925,34 @@ def create_app(config=None):
   object_record=d.get('bankSourceId') or rid
   slot='main'
   stored=one(exam_object_files,and_(exam_object_files.c.record_id==object_record,exam_object_files.c.slot==slot)) if student else None
-  f=one(library_files,library_files.c.record_id==rid) or one(library_files,library_files.c.record_id==object_record)
-  # Older assigned exams may keep the generic /file URL even when the student's
-  # selected PDF is stored under its variant code. Resolve only that student's
-  # assigned code; never expose another variant through this compatibility route.
-  if student and not stored and not f:
+  f=None
+  if student:
+   # The PDF migration can leave a metadata-only library_files row behind.
+   # Do not treat that empty row as the file: resolve the student's own variant
+   # in Drive/R2 or the local exam_files table before falling back to library bytes.
    selected=assigned_exam(d,rid,g.member['id'])
    code=selected.get('examCode')
-   if code:
-    slot='variant:'+code
-    stored=one(exam_object_files,and_(exam_object_files.c.record_id==object_record,exam_object_files.c.slot==slot))
-    f=one(exam_files,and_(exam_files.c.record_id==object_record,exam_files.c.code==code))
-  if student:
+   if not stored and code:
+    variant_slot='variant:'+code
+    variant_stored=one(exam_object_files,and_(exam_object_files.c.record_id==object_record,exam_object_files.c.slot==variant_slot))
+    variant_file=one(exam_files,and_(exam_files.c.record_id==object_record,exam_files.c.code==code))
+    if variant_stored:
+     slot=variant_slot
+     stored=variant_stored
+    elif variant_file and variant_file.get('content'):
+     slot=variant_slot
+     f=variant_file
+   if not stored and not f:
+    library=one(library_files,library_files.c.record_id==rid) or one(library_files,library_files.c.record_id==object_record)
+    if library and library.get('content'):
+     f=library
    mime=(stored or f or {}).get('mime','')
-   if not stored and not f:fail('Không tìm thấy tệp đề.',404)
+   if not stored and not f:fail('Không tìm thấy nội dung PDF của đề trong kho lưu trữ. Vui lòng báo giáo viên/quản trị kiểm tra tệp gốc.',404)
    if mime!='application/pdf':fail('Đề này chưa ở định dạng PDF để xem trực tiếp. Vui lòng liên hệ giáo viên.',415)
    inline=True
-  else:inline=request.args.get('preview')=='1'
+  else:
+   f=one(library_files,library_files.c.record_id==rid) or one(library_files,library_files.c.record_id==object_record)
+   inline=request.args.get('preview')=='1'
   object_response=send_external_exam_object(object_record,slot,inline=inline)
   if object_response:
    if student:
