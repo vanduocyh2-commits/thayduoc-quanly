@@ -1923,15 +1923,26 @@ def create_app(config=None):
   c=exam_read(r);d=json.loads(r['data']);student=g.member['role']=='student'
   if student and d.get('opensAt') and time.time()<parse_date(d['opensAt']):fail('Chưa đến giờ mở đề.',403)
   object_record=d.get('bankSourceId') or rid
-  stored=one(exam_object_files,and_(exam_object_files.c.record_id==object_record,exam_object_files.c.slot=='main')) if student else None
+  slot='main'
+  stored=one(exam_object_files,and_(exam_object_files.c.record_id==object_record,exam_object_files.c.slot==slot)) if student else None
   f=one(library_files,library_files.c.record_id==rid) or one(library_files,library_files.c.record_id==object_record)
+  # Older assigned exams may keep the generic /file URL even when the student's
+  # selected PDF is stored under its variant code. Resolve only that student's
+  # assigned code; never expose another variant through this compatibility route.
+  if student and not stored and not f:
+   selected=assigned_exam(d,rid,g.member['id'])
+   code=selected.get('examCode')
+   if code:
+    slot='variant:'+code
+    stored=one(exam_object_files,and_(exam_object_files.c.record_id==object_record,exam_object_files.c.slot==slot))
+    f=one(exam_files,and_(exam_files.c.record_id==object_record,exam_files.c.code==code))
   if student:
    mime=(stored or f or {}).get('mime','')
    if not stored and not f:fail('Không tìm thấy tệp đề.',404)
    if mime!='application/pdf':fail('Đề này chưa ở định dạng PDF để xem trực tiếp. Vui lòng liên hệ giáo viên.',415)
    inline=True
   else:inline=request.args.get('preview')=='1'
-  object_response=send_external_exam_object(object_record,'main',inline=inline)
+  object_response=send_external_exam_object(object_record,slot,inline=inline)
   if object_response:
    if student:
     object_response.headers['X-Content-Type-Options']='nosniff'
