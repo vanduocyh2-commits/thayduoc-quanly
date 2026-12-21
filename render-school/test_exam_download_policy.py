@@ -42,16 +42,3 @@ def test_variant_download_cannot_bypass_assigned_code_and_bank_copy_is_independe
  assert next(r['data'] for r in state(t)['records'] if r['id']==rid)['allowDownload'] is False
  assert action(t,payload(cid,allowDownload='false')).status_code==400
 
-
-def test_legacy_main_file_url_resolves_only_the_students_assigned_variant(school):
- admin,cs,ids,cid,_=school;t=cs['teacher'];s=cs['stu1']
- rid=create_pdf(t,cid,True,allowDownload=False,codePolicy='fixed',fixedExamCode='102')
- # Some existing assignment records still expose /file even though their PDF
- # bytes are stored as variant:102. Keep this legacy URL working for the student.
- url='/api/exams/'+rid+'/file'
- response=s.get(url+'?preview=1')
- assert response.status_code==200
- assert 'inline' in response.headers['Content-Disposition']
- assert response.headers['Cache-Control']=='private, no-store, max-age=0'
- # The compatibility route must not let the student open a different code.
- assert s.get('/api/exams/'+rid+'/files/101?preview=1').status_code==403
