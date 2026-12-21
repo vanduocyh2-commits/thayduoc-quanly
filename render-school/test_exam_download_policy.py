@@ -41,3 +41,4 @@ def test_variant_download_cannot_bypass_assigned_code_and_bank_copy_is_independe
  assert s.get(copied['data']['file']['url']).status_code==200
  assert next(r['data'] for r in state(t)['records'] if r['id']==rid)['allowDownload'] is False
  assert action(t,payload(cid,allowDownload='false')).status_code==400
+
